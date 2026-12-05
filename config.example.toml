@@ -1,0 +1,31 @@
+# Copy this file to config.toml and customize paths for your machine.
+# Any value left unset falls back to environment variables (RIPUTILS_*) or auto-detection.
+
+[paths]
+# Root folders for your Plex libraries
+tv_root = "/path/to/Media/TV Shows"
+movie_root = "/path/to/Media/Movies"
+
+# Temporary working directories (default: _staging and _cache inside the repo)
+# staging_dir = "/path/to/staging"
+# cache_dir = "/path/to/cache"
+
+[tools]
+# Leave commented out to auto-detect on PATH or standard OS install locations
+# makemkv = "C:\\Program Files (x86)\\MakeMKV\\makemkvcon64.exe"
+# plex_scanner = "C:\\Program Files\\Plex\\Plex Media Server\\Plex Media Scanner.exe"
+# plex_transcoder = "C:\\Program Files\\Plex\\Plex Media Server\\Plex Transcoder.exe"
+
+[plex]
+# Library names as shown by `Plex Media Scanner --list` (or set explicit section IDs)
+tv_library_name = "TV Shows"
+movie_library_name = "Movies"
+# tv_section_id = 4
+# movie_section_id = 5
+
+[ripping]
+preferred_language = "eng"
+include_extras = true
+skip_alt_audio_dupes = true
+# Minimum unwanted track size (MB) before switching from single-pass 'all' to per-title ripping
+per_title_skip_threshold_mb = 1500
