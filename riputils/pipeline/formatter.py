@@ -6,6 +6,7 @@ from typing import assert_never
 
 from riputils.domain.catalog import AlbumWork, MediaWork, MovieWork, SeriesWork
 from riputils.domain.plan import (
+    PlannedTrack,
     RenameProposal,
     RipPlan,
     SelectionPolicy,
@@ -26,7 +27,7 @@ def _describe_work(work: MediaWork) -> str:
 
 
 def format_rip_plan_table(plan: RipPlan, policy: SelectionPolicy) -> str:
-    """Render an 88-column summary table of a RipPlan under the given SelectionPolicy."""
+    """Render an 88-column summary table of a RipPlan, clearly separating missing vs. existing tracks."""
     cat = plan.catalog
     lines = [
         "",
@@ -39,7 +40,8 @@ def format_rip_plan_table(plan: RipPlan, policy: SelectionPolicy) -> str:
         "-" * 88,
     ]
 
-    rip_count = 0
+    missing_to_rip: list[PlannedTrack] = []
+    existing_count = 0
     skip_count = 0
 
     for pt in plan.tracks:
@@ -54,10 +56,13 @@ def format_rip_plan_table(plan: RipPlan, policy: SelectionPolicy) -> str:
         elif pt.disposition == TrackDisposition.SKIP:
             action_label = "SKIP"
             skip_count += 1
+        elif policy.skip_existing and pt.placement is not None and pt.placement.exists:
+            action_label = "EXISTS"
+            existing_count += 1
         else:
             action_label = pt.disposition.value
             if pt.should_extract(policy):
-                rip_count += 1
+                missing_to_rip.append(pt)
 
         if pt.placement is not None:
             target_str = str(pt.placement.relative_path)
@@ -72,7 +77,18 @@ def format_rip_plan_table(plan: RipPlan, policy: SelectionPolicy) -> str:
         )
 
     lines.append("=" * 88)
-    lines.append(f"Summary: {rip_count} track(s) to rip, {skip_count} skipped.\n")
+    lines.append(
+        f"Summary: {len(missing_to_rip)} track(s) to rip, "
+        f"{existing_count} already in library, {skip_count} skipped."
+    )
+
+    if existing_count > 0 and missing_to_rip:
+        lines.append("\nMissing tracks left to rip:")
+        for pt in missing_to_rip:
+            rel = str(pt.placement.relative_path) if pt.placement is not None else pt.reason
+            lines.append(f"  * [T{pt.source.index:02d}] {rel} ({format_size_human(pt.source.size_bytes)})")
+
+    lines.append("")
     return "\n".join(lines)
 
 

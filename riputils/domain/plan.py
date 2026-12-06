@@ -33,18 +33,28 @@ class LibraryPlacement:
 
     work_directory: Path
     destination_path: Path
+    existing_path: Path | None = None
     metadata_tags: tuple[tuple[str, str], ...] = ()
 
     @property
+    def resolved_existing_path(self) -> Path | None:
+        """Return the non-empty file already satisfying this placement on disk, if any."""
+        for candidate in (self.existing_path, self.destination_path):
+            if candidate is not None and candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate
+        return None
+
+    @property
     def exists(self) -> bool:
-        return self.destination_path.exists()
+        return self.resolved_existing_path is not None
 
     @property
     def relative_path(self) -> Path:
+        target = self.resolved_existing_path or self.destination_path
         try:
-            return self.destination_path.relative_to(self.work_directory)
+            return target.relative_to(self.work_directory)
         except ValueError:
-            return Path(self.destination_path.name)
+            return Path(target.name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +91,15 @@ class RipPlan:
 
     def tracks_to_extract(self, policy: SelectionPolicy) -> tuple[PlannedTrack, ...]:
         return tuple(t for t in self.tracks if t.should_extract(policy))
+
+    def tracks_already_present(self, policy: SelectionPolicy) -> tuple[PlannedTrack, ...]:
+        return tuple(
+            t
+            for t in self.tracks
+            if not t.is_skipped_by_policy(policy)
+            and t.placement is not None
+            and t.placement.exists
+        )
 
     def skipped_bytes(self, policy: SelectionPolicy) -> int:
         wanted = set(self.tracks_to_extract(policy))

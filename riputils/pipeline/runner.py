@@ -104,16 +104,15 @@ class RipPipeline:
         trigger_library_scan: bool = True,
     ) -> list[Path]:
         plan = session.plan
-        if policy.skip_existing:
-            for pt in plan.tracks:
-                if (
-                    not pt.is_skipped_by_policy(policy)
-                    and pt.placement is not None
-                    and pt.placement.exists
-                ):
-                    print(f"[SKIP EXISTING] {pt.placement.destination_path}")
-
+        already_present = plan.tracks_already_present(policy)
         wanted_planned = plan.tracks_to_extract(policy)
+
+        if already_present:
+            print(
+                f"Resume status: {len(already_present)} track(s) already in library; "
+                f"{len(wanted_planned)} missing track(s) remaining."
+            )
+
         if not wanted_planned:
             print("Nothing new to rip.")
             return []
@@ -126,6 +125,9 @@ class RipPipeline:
             if pt.placement is not None
         }
 
+        # Automatically switch to per-track extraction when resuming a partially-ripped disc.
+        effective_per_track = force_per_track or len(already_present) > 0
+
         staging_dir = staging_root / session.fingerprint.value
         ingested_paths: list[Path] = []
         for artifact in session.ripper.extract_tracks(
@@ -134,7 +136,7 @@ class RipPipeline:
             all_sources,
             staging_dir,
             min_duration_sec=session.min_duration_sec,
-            force_per_track=force_per_track,
+            force_per_track=effective_per_track,
         ):
             placement = placement_by_id.get(artifact.source_track.track_id)
             if placement is not None:

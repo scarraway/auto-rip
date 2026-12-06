@@ -33,6 +33,7 @@ from riputils.adapters.rippers.makemkv import MakeMkvRipperAdapter
 from riputils.domain.catalog import (
     AlbumWork,
     CatalogDisc,
+    EpisodeItem,
     ExternalIds,
     ExtraCategory,
     ExtraItem,
@@ -371,6 +372,60 @@ class TestMakeMkvPlexOcrAndRegistry(unittest.TestCase):
                 self.assertEqual(len(artifacts), 1)
                 self.assertEqual(artifacts[0].staged_path.name, "title_t00.mkv")
 
+        # Test pre-existing staging recovery + partial truncation cleanup + crash salvage
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / "stage_crash_recovery"
+            staging.mkdir()
+            # Pre-existing intact file for t0 (50 MB) + truncated file for t1 (10 bytes < 85% of 20 MB)
+            (staging / "t00.mkv").write_bytes(b"x" * (48 * 1024**2))
+            t1_wanted = SourceTrack(
+                "01",
+                1,
+                "00002.m2ts",
+                300,
+                1000,
+                ("eng",),
+                ".mkv",
+                (),
+                native_handle=MakeMkvTrackHandle(1, "t01.mkv"),
+            )
+            t2_fails = SourceTrack(
+                "02",
+                2,
+                "00003.m2ts",
+                300,
+                1000,
+                ("eng",),
+                ".mkv",
+                (),
+                native_handle=MakeMkvTrackHandle(2, "t02.mkv"),
+            )
+            (staging / "t01.mkv").write_bytes(b"tiny")  # Truncated remnant -> should be cleaned
+
+            def fake_crashing_single_pass(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+                # t01 finishes cleanly (950 bytes >= 85% of 1000), t02 truncates at 50 bytes then crashes
+                (staging / "t01.mkv").write_bytes(b"y" * 950)
+                (staging / "t02.mkv").write_bytes(b"z" * 50)
+                raise subprocess.CalledProcessError(1, cmd)
+
+            salvaged: list[str] = []
+            with (
+                patch("subprocess.run", side_effect=fake_crashing_single_pass),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                for art in ripper.extract_tracks(
+                    drive_with_ref,
+                    [t0, t1_wanted, t2_fails],
+                    [t0, t1_wanted, t2_fails],
+                    staging,
+                    min_duration_sec=60,
+                ):
+                    salvaged.append(art.staged_path.name)
+
+            # Both pre-staged t00.mkv and completed-before-crash t01.mkv were yielded, while truncated t02.mkv was discarded!
+            self.assertEqual(salvaged, ["t00.mkv", "t01.mkv"])
+            self.assertFalse((staging / "t02.mkv").exists())
+
     def test_plex_library_movie_extras_and_scanner_refresh(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -413,6 +468,23 @@ class TestMakeMkvPlexOcrAndRegistry(unittest.TestCase):
 
             alt_pl = plex.plan_alt_audio_placement(work_dir, "Inception", ("fra", "deu"), "mkv")
             self.assertEqual(alt_pl.destination_path, work_dir / "Other" / "Inception (deu,fra Audio).mkv")
+
+            # Verify semantic sXXeYY detection and 0-byte corrupt file rejection
+            show = SeriesWork("Bluey", 2018)
+            show_dir = plex.resolve_work_directory(show)
+            s03 = show_dir / "Season 03"
+            s03.mkdir(parents=True)
+            # 0-byte corrupt file is ignored
+            (s03 / "Bluey (2018) - s03e27 - Musical Statues.mkv").write_bytes(b"")
+            self.assertFalse(
+                plex.plan_placement(show, show_dir, EpisodeItem(3, 27, "Musical Statues"), src).exists
+            )
+            # Alternate non-empty s03e28 filename is detected semantically!
+            alt_ep28 = s03 / "Bluey - S03E28.mkv"
+            alt_ep28.write_bytes(b"valid_video_bytes")
+            ep28_pl = plex.plan_placement(show, show_dir, EpisodeItem(3, 28, "Stories"), src)
+            self.assertTrue(ep28_pl.exists)
+            self.assertEqual(ep28_pl.resolved_existing_path, alt_ep28)
 
             # Test dynamic section resolution + --scan invocation
             list_out = subprocess.CompletedProcess([], 0, stdout="  1: TV Shows\n  7: Films\n", stderr="")

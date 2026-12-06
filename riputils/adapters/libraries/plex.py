@@ -23,6 +23,7 @@ from riputils.domain.catalog import (
 from riputils.domain.plan import LibraryPlacement
 from riputils.domain.source import ExtractedArtifact, SourceTrack
 from riputils.parsers.plex import (
+    find_matching_episode_filename,
     format_episode_filename,
     format_new_work_folder_name,
     format_work_base_name,
@@ -113,7 +114,9 @@ class PlexLibraryAdapter(MediaLibraryPort):
         base_name = format_work_base_name(work.title, work.year)
         is_series = isinstance(work, SeriesWork)
 
+        existing_match: Path | None = None
         if isinstance(item, EpisodeItem):
+            season_dir = work_directory / f"Season {item.season:02d}"
             fname = format_episode_filename(
                 base_name=base_name,
                 season=item.season,
@@ -121,7 +124,20 @@ class PlexLibraryAdapter(MediaLibraryPort):
                 episode_title=item.title,
                 ext=ext,
             )
-            dest = work_directory / f"Season {item.season:02d}" / fname
+            dest = season_dir / fname
+            if dest.is_file() and dest.stat().st_size > 0:
+                existing_match = dest
+            elif season_dir.is_dir():
+                non_empty_names = [
+                    p.name
+                    for p in season_dir.iterdir()
+                    if p.is_file() and p.stat().st_size > 0
+                ]
+                matched_name = find_matching_episode_filename(
+                    non_empty_names, item.season, item.episode
+                )
+                if matched_name is not None:
+                    existing_match = season_dir / matched_name
         elif isinstance(item, MovieItem):
             dest = work_directory / f"{work_directory.name}{ext}"
         elif isinstance(item, ExtraItem):
@@ -141,7 +157,11 @@ class PlexLibraryAdapter(MediaLibraryPort):
         else:
             assert_never(item)
 
-        return LibraryPlacement(work_directory=work_directory, destination_path=dest)
+        return LibraryPlacement(
+            work_directory=work_directory,
+            destination_path=dest,
+            existing_path=existing_match,
+        )
 
     def plan_alt_audio_placement(
         self,

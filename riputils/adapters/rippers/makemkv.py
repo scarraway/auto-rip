@@ -1,4 +1,4 @@
-"""MakeMKV disc ripper adapter implementing DiscRipperPort."""
+"""MakeMKV disc ripper adapter implementing DiscRipperPort with partial-run staging salvage."""
 from __future__ import annotations
 
 import contextlib
@@ -6,6 +6,7 @@ import os
 import subprocess
 from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Final
 
 from riputils.domain.catalog import AlbumWork, CatalogDisc
 from riputils.domain.source import (
@@ -17,6 +18,20 @@ from riputils.domain.source import (
 )
 from riputils.parsers.makemkv import MakeMkvTrackHandle, parse_disc_info, parse_drive_list
 from riputils.ports.protocols import DiscRipperPort
+
+_COMPLETE_SIZE_RATIO: Final[float] = 0.85
+
+
+def _is_staged_file_complete(staged_file: Path, expected_bytes: int) -> bool:
+    """Verify whether a pre-existing or post-crash staged `.mkv` file is intact vs. truncated."""
+    if not staged_file.is_file():
+        return False
+    actual = staged_file.stat().st_size
+    if actual <= 0:
+        return False
+    if expected_bytes > 0:
+        return actual >= int(expected_bytes * _COMPLETE_SIZE_RATIO)
+    return True
 
 
 class MakeMkvRipperAdapter(DiscRipperPort):
@@ -95,22 +110,44 @@ class MakeMkvRipperAdapter(DiscRipperPort):
             return
 
         staging_dir.mkdir(parents=True, exist_ok=True)
-        disc_spec = self._resolve_disc_specifier(drive)
 
-        wanted_ids = {t.track_id for t in wanted_tracks}
-        skipped_mb = sum(t.size_mb for t in all_tracks if t.track_id not in wanted_ids)
+        # 1. Salvage any already-completed tracks left in staging_dir from an interrupted run,
+        #    and remove truncated remnants before invoking MakeMKV.
+        remaining_tracks: list[SourceTrack] = []
+        for track in wanted_tracks:
+            handle = self._require_handle(track)
+            staged_file = staging_dir / handle.output_filename
+            if staged_file.is_file():
+                if _is_staged_file_complete(staged_file, track.size_bytes):
+                    print(f"[RECOVERED STAGED] {staged_file.name}")
+                    yield ExtractedArtifact(source_track=track, staged_path=staged_file)
+                    continue
+                staged_file.unlink(missing_ok=True)
+                print(f"[CLEANED PARTIAL STAGED] {staged_file.name}")
+            remaining_tracks.append(track)
+
+        if not remaining_tracks:
+            with contextlib.suppress(OSError):
+                staging_dir.rmdir()
+            return
+
+        disc_spec = self._resolve_disc_specifier(drive)
+        remaining_ids = {t.track_id for t in remaining_tracks}
+        skipped_mb = sum(t.size_mb for t in all_tracks if t.track_id not in remaining_ids)
         use_per_title = force_per_track or (
-            skipped_mb > self._per_title_skip_threshold_mb and len(wanted_tracks) < len(all_tracks)
+            skipped_mb > self._per_title_skip_threshold_mb and len(remaining_tracks) < len(all_tracks)
         )
 
         if use_per_title:
             print(
-                f"Ripping {len(wanted_tracks)} selected track(s) individually "
-                f"(skipping {skipped_mb:.0f} MB of unwanted tracks)..."
+                f"Ripping {len(remaining_tracks)} track(s) individually "
+                f"(skipping {skipped_mb:.0f} MB of already-present/unwanted tracks)..."
             )
-            for idx, track in enumerate(wanted_tracks, 1):
+            for idx, track in enumerate(remaining_tracks, 1):
                 handle = self._require_handle(track)
-                print(f"\n[{idx}/{len(wanted_tracks)}] Ripping T{handle.tid:02d} ({track.source_name}) ...")
+                print(
+                    f"\n[{idx}/{len(remaining_tracks)}] Ripping T{handle.tid:02d} ({track.source_name}) ..."
+                )
                 cmd = [
                     self._makemkv_exe,
                     "--progress=-same",
@@ -137,21 +174,35 @@ class MakeMkvRipperAdapter(DiscRipperPort):
                 "all",
                 str(staging_dir),
             ]
-            subprocess.run(cmd, check=True)
-
             wanted_by_filename = {
-                self._require_handle(track).output_filename: track for track in wanted_tracks
+                self._require_handle(track).output_filename: track for track in remaining_tracks
             }
+            rip_error: BaseException | None = None
+            try:
+                subprocess.run(cmd, check=True)
+            except (subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+                rip_error = exc
+                print("\nSingle-pass rip interrupted; salvaging completed tracks from staging...")
+
             for fname in sorted(os.listdir(staging_dir)):
                 fpath = staging_dir / fname
                 if not fpath.is_file():
                     continue
                 matched_track = wanted_by_filename.get(fname)
                 if matched_track is not None:
-                    yield ExtractedArtifact(source_track=matched_track, staged_path=fpath)
+                    if rip_error is None or _is_staged_file_complete(
+                        fpath, matched_track.size_bytes
+                    ):
+                        yield ExtractedArtifact(source_track=matched_track, staged_path=fpath)
+                    else:
+                        fpath.unlink(missing_ok=True)
+                        print(f"[DISCARDED INCOMPLETE] {fname}")
                 else:
-                    fpath.unlink()
+                    fpath.unlink(missing_ok=True)
                     print(f"[CLEANED UNWANTED] {fname}")
+
+            if rip_error is not None:
+                raise rip_error
 
         with contextlib.suppress(OSError):
             staging_dir.rmdir()

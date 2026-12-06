@@ -9,6 +9,7 @@ from riputils.domain.catalog import ExternalIds, ExtraCategory
 _ILLEGAL_CHARS_RE: Final[re.Pattern[str]] = re.compile(r'[*?"<>|]')
 _WHITESPACE_RE: Final[re.Pattern[str]] = re.compile(r"\s+")
 _SECTION_LINE_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(\d+)\s*:\s*(.+?)\s*$")
+_VIDEO_EXTENSIONS: Final[frozenset[str]] = frozenset({".mkv", ".mp4", ".m4v", ".avi", ".ts"})
 
 _EXTRA_SUBFOLDER_BY_CATEGORY: Final[dict[ExtraCategory, str]] = {
     ExtraCategory.DELETED_SCENES: "Deleted Scenes",
@@ -98,6 +99,23 @@ def format_episode_filename(
     if episode_title:
         parts.append(sanitize_filename(episode_title))
     return " - ".join(parts) + suffix
+
+
+def find_matching_episode_filename(
+    existing_filenames: list[str] | tuple[str, ...],
+    season: int,
+    episode: int,
+) -> str | None:
+    """Find an existing video filename in a season folder matching `sXXeYY` regardless of title spelling."""
+    ep_pattern = re.compile(rf"(?<![a-z0-9])s0*{season}e0*{episode}(?![0-9])", re.IGNORECASE)
+    for fname in sorted(existing_filenames):
+        dot_idx = fname.rfind(".")
+        ext = fname[dot_idx:].lower() if dot_idx != -1 else ""
+        if ext not in _VIDEO_EXTENSIONS:
+            continue
+        if ep_pattern.search(fname):
+            return fname
+    return None
 
 
 def parse_plex_sections(stdout: str) -> dict[str, int]:

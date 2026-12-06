@@ -12,6 +12,7 @@ from .common import (
     strip_html_tags,
 )
 from .plex import (
+    find_matching_episode_filename,
     format_episode_filename,
     format_new_work_folder_name,
     format_work_base_name,
@@ -23,6 +24,7 @@ from .plex import (
 
 __all__ = [
     "build_stream_match_keys",
+    "find_matching_episode_filename",
     "format_duration",
     "format_episode_filename",
     "format_new_work_folder_name",

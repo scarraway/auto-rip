@@ -7,6 +7,7 @@ from pathlib import Path
 from riputils.domain.catalog import EpisodeItem, ExternalIds, ExtraItem, SeriesWork
 from riputils.parsers.discdb import parse_cached_discdb_json, parse_discdb_triple
 from riputils.parsers.plex import (
+    find_matching_episode_filename,
     format_episode_filename,
     format_new_work_folder_name,
     matches_existing_work_folder,
@@ -86,6 +87,17 @@ class TestParsersDiscDbAndPlex(unittest.TestCase):
         self.assertEqual(
             parse_plex_sections("  1: Movies\n  4: TV Shows \n"),
             {"Movies": 1, "TV Shows": 4},
+        )
+        self.assertEqual(
+            find_matching_episode_filename(
+                ["Show - s03e270.mkv", "Show - S03E27 - Custom Title.mp4"],
+                season=3,
+                episode=27,
+            ),
+            "Show - S03E27 - Custom Title.mp4",
+        )
+        self.assertIsNone(
+            find_matching_episode_filename(["Show - s03e27.nfo"], season=3, episode=27)
         )
 
 

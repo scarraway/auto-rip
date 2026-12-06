@@ -89,14 +89,16 @@ class TestFormattersAndEdgeCases(unittest.TestCase):
 
             table_skip_alt = format_rip_plan_table(plan, SelectionPolicy(skip_alt_audio_dupes=True))
             self.assertIn("[Movie]", table_skip_alt)
+            self.assertIn("EXISTS", table_skip_alt)
             self.assertIn("[EXISTS]", table_skip_alt)
             self.assertIn("SKIP(LANG)", table_skip_alt)
-            self.assertIn("0 track(s) to rip, 2 skipped.", table_skip_alt)
+            self.assertIn("0 track(s) to rip, 1 already in library, 2 skipped.", table_skip_alt)
             self.assertGreater(plan.skipped_mb(SelectionPolicy()), 0.0)
 
             table_keep_alt = format_rip_plan_table(plan, SelectionPolicy(skip_alt_audio_dupes=False))
             self.assertIn("ALT_AUDIO", table_keep_alt)
-            self.assertIn("1 track(s) to rip, 1 skipped.", table_keep_alt)
+            self.assertIn("1 track(s) to rip, 1 already in library, 1 skipped.", table_keep_alt)
+            self.assertIn("Missing tracks left to rip:", table_keep_alt)
 
             # Verify SeriesWork and AlbumWork header formatting
             series_plan = RipPlan("S", CatalogDisc("D", "R", "BD", None, SeriesWork("Bluey", 2018), ()), work_dir, ())
