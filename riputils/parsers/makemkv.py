@@ -77,19 +77,14 @@ _DISC_TITLE_ATTRS: Final[frozenset[int]] = frozenset(
 )
 
 
-def _infer_media_kind(device_name: str, mount_path: Path) -> DiscMediaKind:
-    try:
-        if (mount_path / "BDMV" / "STREAM").is_dir():
-            return DiscMediaKind.BLURAY
-        if (mount_path / "VIDEO_TS").is_dir():
-            return DiscMediaKind.DVD
-    except OSError:
-        pass
+def _infer_media_kind(device_name: str) -> DiscMediaKind:
     upper = device_name.upper()
     if "BD" in upper:
         return DiscMediaKind.BLURAY
     if "DVD" in upper:
         return DiscMediaKind.DVD
+    if "CD" in upper:
+        return DiscMediaKind.AUDIO_CD
     return DiscMediaKind.UNKNOWN
 
 
@@ -110,7 +105,7 @@ def parse_drive_list(stdout: str) -> list[OpticalDrive]:
                 mount_path=mount_path,
                 device_name=device_name,
                 disc_label=disc_label,
-                media_kind=_infer_media_kind(device_name, mount_path),
+                media_kind=_infer_media_kind(device_name),
                 native_ref=int(disc_id_s),
             )
         )
