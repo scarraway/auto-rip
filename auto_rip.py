@@ -20,22 +20,41 @@ from riputils.ocr_fallback import ocr_rename_folder
 from riputils.plex import match_tracks, resolve_library_target, scan_plex
 
 
-def print_plan(plan: list[dict], disc_label: str, media: dict, rel: dict, db_disc: dict, target_dir: Path) -> None:
+def print_plan(
+    plan: list[dict],
+    disc_label: str,
+    media: dict,
+    rel: dict,
+    db_disc: dict,
+    target_dir: Path,
+    skip_alt_audio: bool = True,
+) -> None:
     print("\n" + "=" * 88)
     print(f"Disc Label  : {disc_label}  (TheDiscDB: {db_disc.get('name')} | {rel.get('title')})")
     print(f"Matched     : {media.get('title')} ({media.get('year')}) [{media.get('type')}]")
     print(f"Destination : {target_dir}")
     print("=" * 88)
-    print(f"{'TID':>3}  {'Source':<12} {'Dur':>7}  {'Size':>8}  {'Langs':<10} {'Action':<9}  Target / Reason")
+    print(f"{'TID':>3}  {'Source':<12} {'Dur':>7}  {'Size':>8}  {'Langs':<10} {'Action':<11} Target / Reason")
     print("-" * 88)
+    rip_count = 0
+    skip_count = 0
     for p in plan:
         langs = ",".join(dict.fromkeys(p["audio_langs"])) or "?"
+        action = p["action"]
+        if action == "ALT_AUDIO" and skip_alt_audio:
+            action_label = "SKIP(LANG)"
+            skip_count += 1
+        elif action == "SKIP":
+            action_label = "SKIP"
+            skip_count += 1
+        else:
+            action_label = action
+            if not (p["dest"] and p["dest"].exists()):
+                rip_count += 1
         target_str = str(p["dest"].relative_to(target_dir)) if p["dest"] else p["reason"]
         exists_tag = " [EXISTS]" if (p["dest"] and p["dest"].exists()) else ""
-        print(f"{p['tid']:>3}  {p['source_file']:<12} {p['duration_str']:>7}  {p['size_str']:>8}  {langs:<10} {p['action']:<9}  {target_str}{exists_tag}")
+        print(f"{p['tid']:>3}  {p['source_file']:<12} {p['duration_str']:>7}  {p['size_str']:>8}  {langs:<10} {action_label:<11} {target_str}{exists_tag}")
     print("=" * 88)
-    rip_count = sum(1 for p in plan if p["action"] in ("RIP", "ALT_AUDIO") and not (p["dest"] and p["dest"].exists()))
-    skip_count = sum(1 for p in plan if p["action"] == "SKIP")
     print(f"Summary: {rip_count} track(s) to rip, {skip_count} skipped.\n")
 
 
@@ -146,7 +165,15 @@ def main() -> None:
         include_extras=cfg.include_extras,
     )
 
-    print_plan(plan, disc_label or drive_info["label"], media, rel, db_disc, target_dir)
+    print_plan(
+        plan,
+        disc_label or drive_info["label"],
+        media,
+        rel,
+        db_disc,
+        target_dir,
+        skip_alt_audio=cfg.skip_alt_audio_dupes,
+    )
 
     if args.plan:
         return

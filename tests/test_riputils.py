@@ -83,13 +83,15 @@ class TestRipUtils(unittest.TestCase):
                 {"tid": 1, "source_file": "00029.m2ts", "segment_map": "29", "duration_str": "0:07:20", "duration_sec": 440, "size_str": "1.6 GB", "size_mb": 1638.4, "out_name": "t01.mkv", "audio_langs": ["eng"]},
                 {"tid": 2, "source_file": "00034.m2ts", "segment_map": "34", "duration_str": "0:07:11", "duration_sec": 431, "size_str": "1.5 GB", "size_mb": 1536.0, "out_name": "t02.mkv", "audio_langs": ["fra"]},
                 {"tid": 3, "source_file": "00038.m2ts", "segment_map": "38", "duration_str": "0:01:19", "duration_sec": 79, "size_str": "61 MB", "size_mb": 61.0, "out_name": "t03.mkv", "audio_langs": ["eng"]},
+                {"tid": 4, "source_file": "00000.mpls", "segment_map": "2,3,4", "duration_str": "1:29:14", "duration_sec": 5354, "size_str": "18.0 GB", "size_mb": 18432.0, "out_name": "t04.mkv", "audio_langs": ["eng"]},
             ]
             db_disc = {
                 "titles": [
                     {"sourceFile": "00001.mpls", "segmentMap": "1", "item": None},
                     {"sourceFile": "00029.m2ts", "segmentMap": "29", "item": {"type": "Episode", "season": "2", "episode": "27", "title": "Grandad"}},
-                    {"sourceFile": "00034.m2ts", "segmentMap": "34", "item": {"type": "Episode", "season": "2", "episode": "27", "title": "Grandad"}},
+                    {"sourceFile": "00034.m2ts", "segmentMap": "34", "item": {"type": "Episode", "season": "2", "episode": "28", "title": "Grandad - French"}},
                     {"sourceFile": "00038.m2ts", "segmentMap": "38", "item": {"type": "Extra", "season": "0", "episode": "13", "title": "Mower"}},
+                    {"sourceFile": "00000.mpls", "segmentMap": "2,3,4", "item": {"type": "Episode", "season": "3", "episode": "27-38", "title": "Play All - Part 1"}},
                 ]
             }
             plan = match_tracks(mak_titles, db_disc, target_dir, base_name, is_series)
@@ -98,6 +100,8 @@ class TestRipUtils(unittest.TestCase):
             self.assertEqual(plan[1]["dest"], existing / "Season 02" / "Bluey (2018) - s02e27 - Grandad.mkv")
             self.assertEqual(plan[2]["action"], "ALT_AUDIO")
             self.assertEqual(plan[3]["dest"], existing / "Shorts" / "Mower.mkv")
+            self.assertEqual(plan[4]["action"], "SKIP")
+            self.assertIn("range skipped", plan[4]["reason"].lower())
 
     def test_config_precedence_and_sanitize(self):
         self.assertEqual(sanitize_filename('Foo: Bar / Baz?'), "Foo - Bar - Baz")

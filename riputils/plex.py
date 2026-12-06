@@ -60,6 +60,13 @@ def extra_subfolder(extra_title: str, duration_sec: int, is_series: bool) -> str
     return "Featurettes"
 
 
+def _parse_single_int(val: object) -> int | None:
+    if val is None or val == "":
+        return 0
+    s = str(val).strip()
+    return int(s) if s.isdigit() else None
+
+
 def match_tracks(
     mak_titles: list[dict],
     db_disc: dict,
@@ -88,15 +95,14 @@ def match_tracks(
             dt = by_source[sf][0]
         paired.append((mt, dt))
 
-    has_preferred = set()
-    for mt, dt in paired:
-        if not dt or not dt.get("item"):
-            continue
-        item = dt["item"]
-        langs = mt["audio_langs"] or [tr["languageCode"] for tr in (dt.get("tracks") or []) if tr.get("type") == "Audio"]
-        if preferred_lang in langs or not langs:
-            key = (item.get("type"), item.get("season"), item.get("episode"), item.get("title"))
-            has_preferred.add(key)
+    has_any_preferred = any(
+        preferred_lang in (
+            mt["audio_langs"]
+            or [tr["languageCode"] for tr in (dt.get("tracks") or []) if tr.get("type") == "Audio"]
+        )
+        for mt, dt in paired
+        if dt and dt.get("item")
+    )
 
     plan = []
     for mt, dt in paired:
@@ -108,16 +114,21 @@ def match_tracks(
         itype = item.get("type") or ""
         ititle = sanitize_filename(item.get("title") or "Untitled")
         langs = mt["audio_langs"] or [tr["languageCode"] for tr in (dt.get("tracks") or []) if tr.get("type") == "Audio"]
-        key = (itype, item.get("season"), item.get("episode"), item.get("title"))
 
-        if preferred_lang not in langs and langs and key in has_preferred:
+        if itype == "Episode":
+            season = _parse_single_int(item.get("season"))
+            ep = _parse_single_int(item.get("episode"))
+            if season is None or ep is None:
+                raw_ep = item.get("episode") or item.get("season")
+                plan.append({**mt, "action": "SKIP", "reason": f"Episode range skipped ({raw_ep}): {ititle}", "dest": None})
+                continue
+
+        if preferred_lang not in langs and langs and has_any_preferred:
             dest = target_dir / "Other" / f"{ititle} ({','.join(sorted(set(langs)))} Audio).mkv"
-            plan.append({**mt, "action": "ALT_AUDIO", "reason": f"Non-{preferred_lang} duplicate", "dest": dest})
+            plan.append({**mt, "action": "ALT_AUDIO", "reason": f"Non-{preferred_lang} track", "dest": dest})
             continue
 
         if itype == "Episode":
-            season = int(item.get("season") or 0)
-            ep = int(item.get("episode") or 0)
             dest = target_dir / f"Season {season:02d}" / f"{base_name} - s{season:02d}e{ep:02d} - {ititle}.mkv"
             plan.append({**mt, "action": "RIP", "reason": f"s{season:02d}e{ep:02d} - {ititle}", "dest": dest})
         elif itype == "MainMovie":
