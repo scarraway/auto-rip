@@ -1,0 +1,126 @@
+"""Optical drive discovery adapters (MakeMKV robot list + OS filesystem fallback)."""
+from __future__ import annotations
+
+import ctypes
+import os
+import string
+import subprocess
+from collections.abc import Sequence
+from pathlib import Path
+
+from riputils.domain.source import DiscMediaKind, OpticalDrive
+from riputils.parsers.common import normalize_drive_spec
+from riputils.parsers.makemkv import parse_drive_list
+from riputils.ports.protocols import DriveDetectorPort
+
+_DRIVE_CDROM = 5
+
+
+def _probe_mount_media_kind(mount_path: Path) -> DiscMediaKind:
+    if (mount_path / "BDMV" / "STREAM").is_dir():
+        return DiscMediaKind.BLURAY
+    if (mount_path / "VIDEO_TS").is_dir():
+        return DiscMediaKind.DVD
+    try:
+        if any(p.suffix.lower() == ".cda" for p in mount_path.iterdir()):
+            return DiscMediaKind.AUDIO_CD
+    except OSError:
+        pass
+    return DiscMediaKind.UNKNOWN
+
+
+class MakeMkvDriveDetector(DriveDetectorPort):
+    """Enumerates loaded optical drives via `makemkvcon -r --cache=1 info disc:9999`."""
+
+    def __init__(self, makemkv_exe: str) -> None:
+        self._makemkv_exe = makemkv_exe
+
+    def detect_loaded_drives(self) -> Sequence[OpticalDrive]:
+        res = subprocess.run(
+            [self._makemkv_exe, "-r", "--cache=1", "info", "disc:9999"],
+            capture_output=True,
+            text=True,
+            errors="ignore",
+            check=False,
+        )
+        return parse_drive_list(res.stdout)
+
+
+class WindowsCdromDriveDetector(DriveDetectorPort):
+    """Pure-stdlib Windows optical drive detector (ripper-independent)."""
+
+    def detect_loaded_drives(self) -> Sequence[OpticalDrive]:
+        if os.name != "nt":
+            return ()
+        windll = getattr(ctypes, "windll", None)
+        if windll is None:
+            return ()
+
+        drives: list[OpticalDrive] = []
+        kernel32 = windll.kernel32
+        for letter in string.ascii_uppercase:
+            root_str = f"{letter}:\\"
+            if kernel32.GetDriveTypeW(root_str) != _DRIVE_CDROM:
+                continue
+            mount_path = Path(root_str)
+            if not mount_path.exists():
+                continue
+            vol_buf = ctypes.create_unicode_buffer(261)
+            ok = kernel32.GetVolumeInformationW(
+                root_str, vol_buf, len(vol_buf), None, None, None, None, 0
+            )
+            label = vol_buf.value if ok else ""
+            drives.append(
+                OpticalDrive(
+                    drive_code=f"{letter}:",
+                    mount_path=mount_path,
+                    device_name="CD/DVD/BD-ROM",
+                    disc_label=label,
+                    media_kind=_probe_mount_media_kind(mount_path),
+                    native_ref=None,
+                )
+            )
+        return drives
+
+
+class CompositeDriveDetector(DriveDetectorPort):
+    """Tries detectors in priority order so drive discovery works before selecting a ripper."""
+
+    def __init__(self, detectors: Sequence[DriveDetectorPort]) -> None:
+        self._detectors = tuple(detectors)
+
+    def detect_loaded_drives(self) -> Sequence[OpticalDrive]:
+        for detector in self._detectors:
+            found = detector.detect_loaded_drives()
+            if found:
+                return found
+        return ()
+
+
+def select_optical_drive(
+    drives: Sequence[OpticalDrive],
+    requested_drive: str | None = None,
+) -> OpticalDrive:
+    """Pick the requested drive code/path from detected drives, or construct a direct mount fallback."""
+    if not requested_drive:
+        if not drives:
+            raise RuntimeError("No optical drive with loaded media detected.")
+        return drives[0]
+
+    want_code, want_path = normalize_drive_spec(requested_drive)
+    for drv in drives:
+        if drv.drive_code.upper() == want_code.upper() or drv.mount_path == want_path:
+            return drv
+
+    if want_path.is_dir():
+        return OpticalDrive(
+            drive_code=want_code,
+            mount_path=want_path,
+            device_name="Directory/Mount",
+            disc_label=want_path.name or want_code,
+            media_kind=_probe_mount_media_kind(want_path),
+            native_ref=None,
+        )
+
+    available = ", ".join(d.drive_code for d in drives) or "none"
+    raise ValueError(f"Drive '{requested_drive}' not found among loaded drives ({available}).")

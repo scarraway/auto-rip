@@ -2,9 +2,10 @@
 # Any value left unset falls back to environment variables (RIPUTILS_*) or auto-detection.
 
 [paths]
-# Root folders for your Plex libraries
+# Root folders for your media libraries
 tv_root = "/path/to/Media/TV Shows"
 movie_root = "/path/to/Media/Movies"
+# music_root = "/path/to/Media/Music"
 
 # Temporary working directories (default: _staging and _cache inside the repo)
 # staging_dir = "/path/to/staging"
@@ -16,12 +17,22 @@ movie_root = "/path/to/Media/Movies"
 # plex_scanner = "C:\\Program Files\\Plex\\Plex Media Server\\Plex Media Scanner.exe"
 # plex_transcoder = "C:\\Program Files\\Plex\\Plex Media Server\\Plex Transcoder.exe"
 
+[adapters]
+# Pluggable adapter selection ('auto' resolves dynamically from disc format / loaded metadata)
+identifier = "auto"
+metadata = "auto"
+ripper = "makemkv"
+library = "plex"
+matcher = "pgs_winrt_ocr"
+
 [plex]
 # Library names as shown by `Plex Media Scanner --list` (or set explicit section IDs)
 tv_library_name = "TV Shows"
 movie_library_name = "Movies"
+# music_library_name = "Music"
 # tv_section_id = 4
 # movie_section_id = 5
+# music_section_id = 6
 
 [ripping]
 preferred_language = "eng"

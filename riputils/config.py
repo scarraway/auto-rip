@@ -1,27 +1,43 @@
-"""Configuration and executable discovery for riputils."""
+"""Typed runtime configuration, executable discovery, and default AdapterRegistry wiring."""
 from __future__ import annotations
 
 import os
 import shutil
 import tomllib
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any, Final
 
-MAKEMKV_NAMES = ("makemkvcon64", "makemkvcon")
-MAKEMKV_FALLBACKS = (
+from riputils.adapters.drives import (
+    CompositeDriveDetector,
+    MakeMkvDriveDetector,
+    WindowsCdromDriveDetector,
+)
+from riputils.adapters.identifiers.discdb_hash import TheDiscDbHashIdentifier
+from riputils.adapters.libraries.plex import PlexLibraryAdapter
+from riputils.adapters.matchers.pgs_winrt_ocr import PgsWinRtOcrMatcher
+from riputils.adapters.metadata.thediscdb import TheDiscDbMetadataProvider
+from riputils.adapters.registry import AdapterRegistry
+from riputils.adapters.rippers.makemkv import MakeMkvRipperAdapter
+from riputils.domain.plan import SelectionPolicy
+from riputils.ports.protocols import DriveDetectorPort
+
+MAKEMKV_NAMES: Final[tuple[str, ...]] = ("makemkvcon64", "makemkvcon")
+MAKEMKV_FALLBACKS: Final[tuple[str, ...]] = (
     r"C:\Program Files (x86)\MakeMKV\makemkvcon64.exe",
     r"C:\Program Files\MakeMKV\makemkvcon64.exe",
     r"C:\Program Files (x86)\MakeMKV\makemkvcon.exe",
     "/Applications/MakeMKV.app/Contents/MacOS/makemkvcon",
     "/usr/bin/makemkvcon",
 )
-PLEX_SCANNER_FALLBACKS = (
+PLEX_SCANNER_FALLBACKS: Final[tuple[str, ...]] = (
     r"C:\Program Files\Plex\Plex Media Server\Plex Media Scanner.exe",
     r"C:\Program Files (x86)\Plex\Plex Media Server\Plex Media Scanner.exe",
     "/Applications/Plex Media Server.app/Contents/MacOS/Plex Media Scanner",
     "/usr/lib/plexmediaserver/Plex Media Scanner",
 )
-PLEX_TRANSCODER_FALLBACKS = (
+PLEX_TRANSCODER_FALLBACKS: Final[tuple[str, ...]] = (
     r"C:\Program Files\Plex\Plex Media Server\Plex Transcoder.exe",
     r"C:\Program Files (x86)\Plex\Plex Media Server\Plex Transcoder.exe",
     "/Applications/Plex Media Server.app/Contents/MacOS/Plex Transcoder",
@@ -30,28 +46,60 @@ PLEX_TRANSCODER_FALLBACKS = (
 
 
 def find_executable(
-    configured: str | None,
+    configured: str | Path | None,
     env_var: str,
     names: tuple[str, ...],
     fallbacks: tuple[str, ...],
 ) -> str | None:
-    """Resolve an external tool path via config, env var, PATH, or OS install locations."""
-    for candidate in (configured, os.environ.get(env_var)):
+    """Resolve an external tool path via explicit config, env var, PATH, or OS fallbacks."""
+    for candidate in (str(configured) if configured else None, os.environ.get(env_var)):
         if candidate and Path(candidate).exists():
-            return str(candidate)
+            return candidate
     for name in names:
         found = shutil.which(name)
         if found:
             return found
-    for candidate in fallbacks:
-        if Path(candidate).exists():
-            return candidate
+    for fallback in fallbacks:
+        if Path(fallback).exists():
+            return fallback
     return None
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
+class AdapterNamesConfig:
+    """Configured adapter keys from `[adapters]` in `config.toml` (supports `'auto'`)."""
+
+    identifier: str = "auto"
+    metadata: str = "auto"
+    ripper: str = "makemkv"
+    library: str = "plex"
+    matcher: str = "pgs_winrt_ocr"
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigOverrides:
+    """Strongly-typed CLI / programmatic configuration overrides."""
+
+    tv_root: Path | None = None
+    movie_root: Path | None = None
+    music_root: Path | None = None
+    staging_dir: Path | None = None
+    cache_dir: Path | None = None
+    makemkv: str | None = None
+    plex_scanner: str | None = None
+    plex_transcoder: str | None = None
+    tv_section_id: int | None = None
+    movie_section_id: int | None = None
+    preferred_language: str | None = None
+    include_extras: bool | None = None
+    skip_alt_audio_dupes: bool | None = None
+    ripper_adapter: str | None = None
+    library_adapter: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RipConfig:
-    """Resolved runtime configuration for ripping and Plex organization."""
+    """Resolved immutable runtime configuration."""
 
     tv_root: Path
     movie_root: Path
@@ -60,98 +108,215 @@ class RipConfig:
     makemkv_exe: str | None
     plex_scanner_exe: str | None
     plex_transcoder_exe: str | None
+    music_root: Path | None = None
     tv_library_name: str = "TV Shows"
     movie_library_name: str = "Movies"
+    music_library_name: str = "Music"
     tv_section_id: int | None = None
     movie_section_id: int | None = None
+    music_section_id: int | None = None
     preferred_language: str = "eng"
     include_extras: bool = True
     skip_alt_audio_dupes: bool = True
     per_title_skip_threshold_mb: float = 1500.0
+    adapters: AdapterNamesConfig = field(default_factory=AdapterNamesConfig)
+
+    @property
+    def selection_policy(self) -> SelectionPolicy:
+        return SelectionPolicy(
+            preferred_language=self.preferred_language,
+            include_extras=self.include_extras,
+            skip_alt_audio_dupes=self.skip_alt_audio_dupes,
+            skip_existing=True,
+        )
+
+
+def _as_section(raw: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    sec = raw.get(key)
+    return sec if isinstance(sec, Mapping) else {}
+
+
+def _as_optional_int(val: Any) -> int | None:
+    if val is None:
+        return None
+    if isinstance(val, int):
+        return val
+    s = str(val).strip()
+    return int(s) if s.isdigit() else None
 
 
 def load_config(
     repo_root: Path,
     config_path: Path | None = None,
-    overrides: dict | None = None,
+    overrides: ConfigOverrides | None = None,
 ) -> RipConfig:
-    """Load config with precedence: CLI overrides > env vars > config.toml > defaults."""
-    overrides = overrides or {}
-    cfg_file = config_path or (
-        Path(os.environ["RIPUTILS_CONFIG"])
-        if os.environ.get("RIPUTILS_CONFIG")
-        else repo_root / "config.toml"
-    )
+    """Load config with precedence: ConfigOverrides > RIPUTILS_* env vars > config.toml > defaults."""
+    ovr = overrides or ConfigOverrides()
+    env_cfg = os.environ.get("RIPUTILS_CONFIG")
+    cfg_file = config_path or (Path(env_cfg) if env_cfg else repo_root / "config.toml")
 
-    raw: dict = {}
+    raw: dict[str, Any] = {}
     if cfg_file.is_file():
-        with cfg_file.open("rb") as f:
-            raw = tomllib.load(f)
+        with cfg_file.open("rb") as fh:
+            raw = tomllib.load(fh)
 
-    paths_sec = raw.get("paths", {})
-    tools_sec = raw.get("tools", {})
-    plex_sec = raw.get("plex", {})
-    rip_sec = raw.get("ripping", {})
+    paths_sec = _as_section(raw, "paths")
+    tools_sec = _as_section(raw, "tools")
+    plex_sec = _as_section(raw, "plex")
+    rip_sec = _as_section(raw, "ripping")
+    adapters_sec = _as_section(raw, "adapters")
 
-    def pick_path(key: str, env_key: str, default_rel: Path) -> Path:
-        val = overrides.get(key) or os.environ.get(env_key) or paths_sec.get(key)
-        return Path(val).expanduser() if val else default_rel
+    def resolve_path(override_val: Path | None, toml_key: str, env_key: str, default: Path) -> Path:
+        if override_val is not None:
+            return override_val.expanduser()
+        env_val = os.environ.get(env_key)
+        if env_val:
+            return Path(env_val).expanduser()
+        toml_val = paths_sec.get(toml_key)
+        if isinstance(toml_val, str) and toml_val.strip():
+            return Path(toml_val).expanduser()
+        return default
 
-    # Default media roots look at parent directory (e.g. <MediaRoot>/TV Shows) or cwd
+    def resolve_optional_path(
+        override_val: Path | None,
+        toml_key: str,
+        env_key: str,
+    ) -> Path | None:
+        if override_val is not None:
+            return override_val.expanduser()
+        env_val = os.environ.get(env_key)
+        if env_val:
+            return Path(env_val).expanduser()
+        toml_val = paths_sec.get(toml_key)
+        if isinstance(toml_val, str) and toml_val.strip():
+            return Path(toml_val).expanduser()
+        return None
+
     parent_tv = repo_root.parent / "TV Shows"
     parent_movies = repo_root.parent / "Movies"
     default_tv = parent_tv if parent_tv.is_dir() else (Path.cwd() / "TV Shows")
     default_movies = parent_movies if parent_movies.is_dir() else (Path.cwd() / "Movies")
 
-    tv_root = pick_path("tv_root", "RIPUTILS_TV_ROOT", default_tv)
-    movie_root = pick_path("movie_root", "RIPUTILS_MOVIE_ROOT", default_movies)
-    staging_dir = pick_path("staging_dir", "RIPUTILS_STAGING_DIR", repo_root / "_staging")
-    cache_dir = pick_path("cache_dir", "RIPUTILS_CACHE_DIR", repo_root / "_cache")
+    tv_root = resolve_path(ovr.tv_root, "tv_root", "RIPUTILS_TV_ROOT", default_tv)
+    movie_root = resolve_path(ovr.movie_root, "movie_root", "RIPUTILS_MOVIE_ROOT", default_movies)
+    music_root = resolve_optional_path(ovr.music_root, "music_root", "RIPUTILS_MUSIC_ROOT")
+    staging_dir = resolve_path(ovr.staging_dir, "staging_dir", "RIPUTILS_STAGING_DIR", repo_root / "_staging")
+    cache_dir = resolve_path(ovr.cache_dir, "cache_dir", "RIPUTILS_CACHE_DIR", repo_root / "_cache")
 
     makemkv_exe = find_executable(
-        overrides.get("makemkv") or tools_sec.get("makemkv"),
+        ovr.makemkv or (str(tools_sec["makemkv"]) if tools_sec.get("makemkv") else None),
         "RIPUTILS_MAKEMKV",
         MAKEMKV_NAMES,
         MAKEMKV_FALLBACKS,
     )
     plex_scanner_exe = find_executable(
-        overrides.get("plex_scanner") or tools_sec.get("plex_scanner"),
+        ovr.plex_scanner or (str(tools_sec["plex_scanner"]) if tools_sec.get("plex_scanner") else None),
         "RIPUTILS_PLEX_SCANNER",
         ("Plex Media Scanner",),
         PLEX_SCANNER_FALLBACKS,
     )
     plex_transcoder_exe = find_executable(
-        overrides.get("plex_transcoder") or tools_sec.get("plex_transcoder"),
+        ovr.plex_transcoder
+        or (str(tools_sec["plex_transcoder"]) if tools_sec.get("plex_transcoder") else None),
         "RIPUTILS_PLEX_TRANSCODER",
         ("Plex Transcoder", "ffmpeg"),
         PLEX_TRANSCODER_FALLBACKS,
     )
 
-    tv_sec_id = overrides.get("tv_section_id") or plex_sec.get("tv_section_id")
-    movie_sec_id = overrides.get("movie_section_id") or plex_sec.get("movie_section_id")
+    adapters_cfg = AdapterNamesConfig(
+        identifier=str(adapters_sec.get("identifier", "auto")),
+        metadata=str(adapters_sec.get("metadata", "auto")),
+        ripper=ovr.ripper_adapter or str(adapters_sec.get("ripper", "makemkv")),
+        library=ovr.library_adapter or str(adapters_sec.get("library", "plex")),
+        matcher=str(adapters_sec.get("matcher", "pgs_winrt_ocr")),
+    )
+
+    pref_lang = ovr.preferred_language or str(rip_sec.get("preferred_language", "eng"))
+    inc_extras = (
+        ovr.include_extras
+        if ovr.include_extras is not None
+        else bool(rip_sec.get("include_extras", True))
+    )
+    skip_alt = (
+        ovr.skip_alt_audio_dupes
+        if ovr.skip_alt_audio_dupes is not None
+        else bool(rip_sec.get("skip_alt_audio_dupes", True))
+    )
+    raw_threshold = rip_sec.get("per_title_skip_threshold_mb", 1500.0)
+    threshold_mb = float(raw_threshold) if isinstance(raw_threshold, int | float | str) else 1500.0
 
     return RipConfig(
         tv_root=tv_root,
         movie_root=movie_root,
+        music_root=music_root,
         staging_dir=staging_dir,
         cache_dir=cache_dir,
         makemkv_exe=makemkv_exe,
         plex_scanner_exe=plex_scanner_exe,
         plex_transcoder_exe=plex_transcoder_exe,
-        tv_library_name=plex_sec.get("tv_library_name", "TV Shows"),
-        movie_library_name=plex_sec.get("movie_library_name", "Movies"),
-        tv_section_id=int(tv_sec_id) if tv_sec_id is not None else None,
-        movie_section_id=int(movie_sec_id) if movie_sec_id is not None else None,
-        preferred_language=overrides.get("preferred_language") or rip_sec.get("preferred_language", "eng"),
-        include_extras=bool(
-            overrides["include_extras"]
-            if overrides.get("include_extras") is not None
-            else rip_sec.get("include_extras", True)
-        ),
-        skip_alt_audio_dupes=bool(
-            overrides["skip_alt_audio_dupes"]
-            if overrides.get("skip_alt_audio_dupes") is not None
-            else rip_sec.get("skip_alt_audio_dupes", True)
-        ),
-        per_title_skip_threshold_mb=float(rip_sec.get("per_title_skip_threshold_mb", 1500.0)),
+        tv_library_name=str(plex_sec.get("tv_library_name", "TV Shows")),
+        movie_library_name=str(plex_sec.get("movie_library_name", "Movies")),
+        music_library_name=str(plex_sec.get("music_library_name", "Music")),
+        tv_section_id=ovr.tv_section_id or _as_optional_int(plex_sec.get("tv_section_id")),
+        movie_section_id=ovr.movie_section_id or _as_optional_int(plex_sec.get("movie_section_id")),
+        music_section_id=_as_optional_int(plex_sec.get("music_section_id")),
+        preferred_language=pref_lang,
+        include_extras=inc_extras,
+        skip_alt_audio_dupes=skip_alt,
+        per_title_skip_threshold_mb=threshold_mb,
+        adapters=adapters_cfg,
+    )
+
+
+def build_default_registry(cfg: RipConfig) -> AdapterRegistry:
+    """Construct an AdapterRegistry populated with built-in adapters configured from `cfg`."""
+    detectors: list[DriveDetectorPort] = []
+    if cfg.makemkv_exe:
+        detectors.append(MakeMkvDriveDetector(cfg.makemkv_exe))
+    detectors.append(WindowsCdromDriveDetector())
+
+    def make_makemkv_ripper() -> MakeMkvRipperAdapter:
+        if not cfg.makemkv_exe:
+            raise RuntimeError(
+                "MakeMKV CLI (makemkvcon64 / makemkvcon) not found. "
+                "Configure it in config.toml [tools] or pass --makemkv."
+            )
+        return MakeMkvRipperAdapter(
+            cfg.makemkv_exe,
+            per_title_skip_threshold_mb=cfg.per_title_skip_threshold_mb,
+        )
+
+    return AdapterRegistry(
+        drive_detector=CompositeDriveDetector(detectors),
+        identifiers={
+            "thediscdb_hash": TheDiscDbHashIdentifier,
+        },
+        metadata_providers={
+            "thediscdb": lambda: TheDiscDbMetadataProvider(cache_dir=cfg.cache_dir),
+        },
+        rippers={
+            "makemkv": make_makemkv_ripper,
+        },
+        libraries={
+            "plex": lambda: PlexLibraryAdapter(
+                tv_root=cfg.tv_root,
+                movie_root=cfg.movie_root,
+                music_root=cfg.music_root,
+                plex_scanner_exe=cfg.plex_scanner_exe,
+                tv_library_name=cfg.tv_library_name,
+                movie_library_name=cfg.movie_library_name,
+                music_library_name=cfg.music_library_name,
+                tv_section_id=cfg.tv_section_id,
+                movie_section_id=cfg.movie_section_id,
+                music_section_id=cfg.music_section_id,
+            ),
+        },
+        matchers={
+            "pgs_winrt_ocr": lambda: PgsWinRtOcrMatcher(transcoder_exe=cfg.plex_transcoder_exe),
+        },
+        default_identifier=cfg.adapters.identifier,
+        default_metadata=cfg.adapters.metadata,
+        default_ripper=cfg.adapters.ripper,
+        default_library=cfg.adapters.library,
+        default_matcher=cfg.adapters.matcher,
     )
