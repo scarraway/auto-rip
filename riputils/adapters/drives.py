@@ -30,14 +30,14 @@ def _probe_mount_media_kind(mount_path: Path) -> DiscMediaKind:
 
 
 class MakeMkvDriveDetector(DriveDetectorPort):
-    """Enumerates loaded optical drives via `makemkvcon -r info list`."""
+    """Enumerates loaded optical drives via `makemkvcon -r --cache=1 info disc:9999`."""
 
     def __init__(self, makemkv_exe: str) -> None:
         self._makemkv_exe = makemkv_exe
 
     def detect_loaded_drives(self) -> Sequence[OpticalDrive]:
         res = subprocess.run(
-            [self._makemkv_exe, "-r", "info", "list"],
+            [self._makemkv_exe, "-r", "--cache=1", "info", "disc:9999"],
             capture_output=True,
             text=True,
             errors="ignore",

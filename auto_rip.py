@@ -141,7 +141,7 @@ def parse_cli_args(argv: list[str] | None = None) -> tuple[argparse.ArgumentPars
 
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
 
     parser, args = parse_cli_args(argv)
     repo_root = Path(__file__).resolve().parent

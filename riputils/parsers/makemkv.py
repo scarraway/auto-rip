@@ -68,6 +68,7 @@ class _StreamState:
 _DRV_RE: Final[re.Pattern[str]] = re.compile(
     r'^DRV:(\d+),(\d+),(\d+),(\d+),"(.*?)","(.*?)","(.*?)"$'
 )
+_MSG_RE: Final[re.Pattern[str]] = re.compile(r'^MSG:(\d+),(\d+),\d+,"(.*?)"')
 _CINFO_RE: Final[re.Pattern[str]] = re.compile(r'^CINFO:(\d+),(\d+),"(.*)"$')
 _TINFO_RE: Final[re.Pattern[str]] = re.compile(r'^TINFO:(\d+),(\d+),(\d+),"(.*)"$')
 _SINFO_RE: Final[re.Pattern[str]] = re.compile(r'^SINFO:(\d+),(\d+),(\d+),(\d+),"(.*)"$')
@@ -86,6 +87,22 @@ def _infer_media_kind(device_name: str) -> DiscMediaKind:
     if "CD" in upper:
         return DiscMediaKind.AUDIO_CD
     return DiscMediaKind.UNKNOWN
+
+
+def parse_makemkv_messages(stdout: str) -> list[str]:
+    """Extract human-readable diagnostic messages (`MSG:...`) excluding the startup banner (1005)."""
+    messages: list[str] = []
+    for raw_line in stdout.splitlines():
+        m = _MSG_RE.match(raw_line.strip())
+        if not m:
+            continue
+        code = int(m.group(1))
+        if code == 1005:
+            continue
+        text = m.group(3).strip()
+        if text:
+            messages.append(text)
+    return messages
 
 
 def parse_drive_list(stdout: str) -> list[OpticalDrive]:

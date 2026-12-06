@@ -16,7 +16,12 @@ from riputils.domain.source import (
     SourceDisc,
     SourceTrack,
 )
-from riputils.parsers.makemkv import MakeMkvTrackHandle, parse_disc_info, parse_drive_list
+from riputils.parsers.makemkv import (
+    MakeMkvTrackHandle,
+    parse_disc_info,
+    parse_drive_list,
+    parse_makemkv_messages,
+)
 from riputils.ports.protocols import DiscRipperPort
 
 _COMPLETE_SIZE_RATIO: Final[float] = 0.85
@@ -45,6 +50,7 @@ class MakeMkvRipperAdapter(DiscRipperPort):
     ) -> None:
         self._makemkv_exe = makemkv_exe
         self._per_title_skip_threshold_mb = per_title_skip_threshold_mb
+        self._disc_spec_cache: dict[str, str] = {}
 
     @property
     def name(self) -> str:
@@ -62,18 +68,30 @@ class MakeMkvRipperAdapter(DiscRipperPort):
     def _resolve_disc_specifier(self, drive: OpticalDrive) -> str:
         if isinstance(drive.native_ref, int):
             return f"disc:{drive.native_ref}"
+        cache_key = drive.drive_code.upper()
+        if cache_key in self._disc_spec_cache:
+            return self._disc_spec_cache[cache_key]
         res = subprocess.run(
-            [self._makemkv_exe, "-r", "info", "list"],
+            [self._makemkv_exe, "-r", "--cache=1", "info", "disc:9999"],
             capture_output=True,
             text=True,
             errors="ignore",
             check=False,
         )
         for detected in parse_drive_list(res.stdout):
-            if detected.drive_code.upper() == drive.drive_code.upper() and isinstance(
+            if detected.drive_code.upper() == cache_key and isinstance(
                 detected.native_ref, int
             ):
-                return f"disc:{detected.native_ref}"
+                spec = f"disc:{detected.native_ref}"
+                self._disc_spec_cache[cache_key] = spec
+                return spec
+        if len(drive.drive_code) == 2 and drive.drive_code.endswith(":"):
+            details = "; ".join(parse_makemkv_messages(res.stdout)[-2:])
+            extra = f" ({details})" if details else ""
+            raise RuntimeError(
+                f"MakeMKV could not access optical drive {drive.drive_code}{extra}. "
+                "If the MakeMKV GUI (`makemkv.exe`) is open, close it so it releases the drive lock."
+            )
         return f"file:{drive.mount_path}"
 
     @staticmethod
@@ -94,7 +112,16 @@ class MakeMkvRipperAdapter(DiscRipperPort):
         disc_spec = self._resolve_disc_specifier(drive)
         cmd = [self._makemkv_exe, "-r", f"--minlength={min_duration_sec}", "info", disc_spec]
         res = subprocess.run(cmd, capture_output=True, text=True, errors="ignore", check=False)
-        return parse_disc_info(res.stdout, drive=drive)
+        disc = parse_disc_info(res.stdout, drive=drive)
+        if not disc.tracks:
+            details = "; ".join(parse_makemkv_messages(res.stdout)[-3:])
+            extra = f" MakeMKV reported: {details}." if details else ""
+            raise RuntimeError(
+                f"MakeMKV returned 0 tracks for {disc_spec} (--minlength={min_duration_sec}s, "
+                f"exit={res.returncode}).{extra} Ensure the MakeMKV GUI (`makemkv.exe`) is closed "
+                "and the disc is readable."
+            )
+        return disc
 
     def extract_tracks(
         self,
