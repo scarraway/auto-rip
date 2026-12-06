@@ -7,6 +7,10 @@ _staging/
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
 .venv/
 venv/
 
