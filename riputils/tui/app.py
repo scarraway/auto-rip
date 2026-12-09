@@ -59,6 +59,7 @@ class TuiRunOptions:
     use_cache: bool = True
     force_per_track: bool = False
     trigger_library_scan: bool = True
+    keep_eac_log: bool = True
     per_title_skip_threshold_mb: float = 1500.0
     disc_poll_interval_sec: float = 1.5
 
@@ -248,7 +249,7 @@ class AutoRipApp(App[int]):
                 yield Static("Disc Fingerprint Unmatched", id="unmatched-title")
                 yield Static("", id="unmatched-detail")
                 yield Input(
-                    placeholder="Enter fallback show or movie title...",
+                    placeholder="Enter fallback title (show, movie, or artist/album)...",
                     id="query-input",
                 )
                 with Horizontal(classes="button-row"):
@@ -643,6 +644,7 @@ class AutoRipApp(App[int]):
                 staging_root=self._options.staging_dir,
                 force_per_track=self._force_per_track,
                 trigger_library_scan=self._options.trigger_library_scan,
+                keep_eac_log=self._options.keep_eac_log,
                 observer=observer,
             )
         except DiscReadError as exc:

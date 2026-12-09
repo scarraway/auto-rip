@@ -45,6 +45,7 @@ class PlexLibraryAdapter(MediaLibraryPort):
         *,
         music_root: Path | None = None,
         plex_scanner_exe: str | None = None,
+        metaflac_exe: str | None = None,
         tv_library_name: str = "TV Shows",
         movie_library_name: str = "Movies",
         music_library_name: str = "Music",
@@ -56,6 +57,7 @@ class PlexLibraryAdapter(MediaLibraryPort):
         self._movie_root = movie_root
         self._music_root = music_root
         self._plex_scanner_exe = plex_scanner_exe
+        self._metaflac_exe = metaflac_exe
         self._tv_library_name = tv_library_name
         self._movie_library_name = movie_library_name
         self._music_library_name = music_library_name
@@ -115,6 +117,7 @@ class PlexLibraryAdapter(MediaLibraryPort):
         is_series = isinstance(work, SeriesWork)
 
         existing_match: Path | None = None
+        tags: list[tuple[str, str]] = []
         if isinstance(item, EpisodeItem):
             season_dir = work_directory / f"Season {item.season:02d}"
             fname = format_episode_filename(
@@ -152,6 +155,24 @@ class PlexLibraryAdapter(MediaLibraryPort):
             disc_prefix = f"{item.disc_number}-" if item.disc_number > 1 else ""
             safe_title = sanitize_filename(item.title)
             dest = work_directory / f"{disc_prefix}{item.track_number:02d} - {safe_title}{ext}"
+            if isinstance(work, AlbumWork):
+                tags.extend(
+                    [
+                        ("TITLE", item.title),
+                        ("ARTIST", item.artist or work.artist),
+                        ("ALBUM", work.title),
+                        ("ALBUMARTIST", work.artist),
+                        ("TRACKNUMBER", str(item.track_number)),
+                        ("DISCNUMBER", str(item.disc_number)),
+                    ]
+                )
+                if work.year is not None:
+                    tags.append(("DATE", str(work.year)))
+                if item.isrc:
+                    tags.append(("ISRC", item.isrc))
+                mb_album_id = work.external_ids.get("musicbrainz")
+                if mb_album_id:
+                    tags.append(("MUSICBRAINZ_ALBUMID", mb_album_id))
         elif isinstance(item, UnclassifiedItem):
             dest = work_directory / "Other" / f"{sanitize_filename(item.title)}{ext}"
         else:
@@ -161,6 +182,7 @@ class PlexLibraryAdapter(MediaLibraryPort):
             work_directory=work_directory,
             destination_path=dest,
             existing_path=existing_match,
+            metadata_tags=tuple(tags),
         )
 
     def plan_alt_audio_placement(
@@ -176,6 +198,26 @@ class PlexLibraryAdapter(MediaLibraryPort):
         dest = work_directory / "Other" / f"{safe_title} ({lang_tag} Audio){ext}"
         return LibraryPlacement(work_directory=work_directory, destination_path=dest)
 
+    def _apply_audio_tags(
+        self,
+        dest: Path,
+        metadata_tags: tuple[tuple[str, str], ...],
+    ) -> None:
+        if not metadata_tags:
+            return
+        if dest.suffix.lower() == ".flac":
+            metaflac = self._metaflac_exe or shutil.which("metaflac")
+            if metaflac and os.path.exists(metaflac):
+                tag_lines = "\n".join(f"{k}={v}" for k, v in metadata_tags) + "\n"
+                subprocess.run(
+                    [metaflac, "--remove-all-tags", "--import-tags-from=-", str(dest)],
+                    input=tag_lines,
+                    text=True,
+                    encoding="utf-8",
+                    capture_output=True,
+                    check=False,
+                )
+
     def ingest(
         self,
         artifact: ExtractedArtifact,
@@ -184,6 +226,7 @@ class PlexLibraryAdapter(MediaLibraryPort):
         dest = placement.destination_path
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(artifact.staged_path), str(dest))
+        self._apply_audio_tags(dest, placement.metadata_tags)
         print(f"[MOVED] {artifact.staged_path.name} -> {dest}")
         return dest
 

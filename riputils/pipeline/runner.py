@@ -1,6 +1,8 @@
 """End-to-end pipeline coordinator wiring pluggable adapters around the core planner."""
 from __future__ import annotations
 
+import contextlib
+import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,9 +10,9 @@ from typing import Protocol, runtime_checkable
 
 from riputils.adapters.drives import eject_optical_drive, select_optical_drive
 from riputils.adapters.registry import AdapterRegistry
-from riputils.domain.catalog import CatalogDisc
+from riputils.domain.catalog import AlbumWork, CatalogDisc
 from riputils.domain.plan import RenameProposal, RipPlan, SelectionPolicy
-from riputils.domain.source import DiscFingerprint, OpticalDrive
+from riputils.domain.source import DiscFingerprint, DiscMediaKind, OpticalDrive
 from riputils.pipeline.events import (
     ConsoleProgressObserver,
     LogMessageEvent,
@@ -131,9 +133,14 @@ class RipPipeline:
 
         if catalog is None and effective_query:
             prelim_ripper = self._registry.resolve_ripper(drive, catalog=None)
+            prelim_min_dur = (
+                0
+                if drive.media_kind == DiscMediaKind.AUDIO_CD
+                else (min_duration_override or 60)
+            )
             prelim_source = prelim_ripper.inspect_disc(
                 drive,
-                min_duration_sec=min_duration_override or 60,
+                min_duration_sec=prelim_min_dur,
             )
             for provider in providers:
                 if provider.name in incomplete_providers:
@@ -163,10 +170,15 @@ class RipPipeline:
             include_extras=policy.include_extras,
             explicit_override=min_duration_override,
         )
+        scan_msg = (
+            f"Scanning Audio CD tracks with '{ripper.name}'..."
+            if isinstance(catalog.work, AlbumWork)
+            else f"Scanning disc tracks with '{ripper.name}' (--minlength={min_duration}s)..."
+        )
         obs.on_event(
             StageChangedEvent(
                 PipelineStage.SCANNING_TRACKS,
-                f"Scanning disc tracks with '{ripper.name}' (--minlength={min_duration}s)...",
+                scan_msg,
             )
         )
         source_disc = ripper.inspect_disc(drive, min_duration_sec=min_duration)
@@ -190,6 +202,7 @@ class RipPipeline:
         staging_root: Path,
         force_per_track: bool = False,
         trigger_library_scan: bool = True,
+        keep_eac_log: bool = True,
         observer: ProgressObserver | None = None,
     ) -> list[Path]:
         obs = observer or ConsoleProgressObserver()
@@ -272,6 +285,19 @@ class RipPipeline:
         finally:
             if obs_ripper is not None:
                 obs_ripper.set_observer(None)
+            if (
+                keep_eac_log
+                and isinstance(plan.catalog.work, AlbumWork)
+                and staging_dir.is_dir()
+            ):
+                plan.work_directory.mkdir(parents=True, exist_ok=True)
+                for aux_path in sorted(staging_dir.iterdir()):
+                    if aux_path.is_file() and aux_path.suffix.lower() in {".log", ".cue"}:
+                        dest_aux = plan.work_directory / aux_path.name
+                        shutil.move(str(aux_path), str(dest_aux))
+                        obs.on_event(LogMessageEvent(f"[PRESERVED] {aux_path.name} -> {dest_aux}"))
+                with contextlib.suppress(OSError):
+                    staging_dir.rmdir()
             if trigger_library_scan and ingested_paths:
                 obs.on_event(
                     StageChangedEvent(PipelineStage.SCANNING_LIBRARY, "Triggering library scan...")

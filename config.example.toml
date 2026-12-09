@@ -14,6 +14,7 @@ movie_root = "/path/to/Media/Movies"
 [tools]
 # Leave commented out to auto-detect on PATH or standard OS install locations
 # makemkv = "C:\\Program Files (x86)\\MakeMKV\\makemkvcon64.exe"
+# eac = "C:\\Program Files (x86)\\Exact Audio Copy\\EAC.exe"
 # plex_scanner = "C:\\Program Files\\Plex\\Plex Media Server\\Plex Media Scanner.exe"
 # plex_transcoder = "C:\\Program Files\\Plex\\Plex Media Server\\Plex Transcoder.exe"
 
@@ -21,9 +22,9 @@ movie_root = "/path/to/Media/Movies"
 # Pluggable adapter selection ('auto' resolves dynamically from disc format / loaded metadata)
 identifier = "auto"
 # Metadata providers can be "auto", a single name, or an ordered priority list:
-# metadata = ["thediscdb", "cinemeta"]
+# metadata = ["thediscdb", "cinemeta", "musicbrainz"]
 metadata = "auto"
-ripper = "makemkv"
+ripper = "auto"
 library = "plex"
 matcher = "pgs_winrt_ocr"
 
@@ -44,3 +45,11 @@ skip_alt_audio_dupes = true
 per_title_skip_threshold_mb = 1500
 # Abort a MakeMKV rip early after N device/medium read error messages (0 = disable, env: RIPUTILS_DEVICE_ERROR_THRESHOLD)
 device_error_threshold = 10
+
+[audio]
+# Audio CD output format for Exact Audio Copy ('flac', 'wav', 'mp3')
+audio_format = "flac"
+# Optional named EAC profile to load on startup
+# eac_profile = ""
+# Preserve EAC .log and .cue files alongside the ripped album in music_root
+keep_eac_log = true

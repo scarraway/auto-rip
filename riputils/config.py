@@ -15,13 +15,17 @@ from riputils.adapters.drives import (
     WindowsCdromDriveDetector,
 )
 from riputils.adapters.identifiers.discdb_hash import TheDiscDbHashIdentifier
+from riputils.adapters.identifiers.musicbrainz_discid import MusicBrainzDiscIdIdentifier
 from riputils.adapters.libraries.plex import PlexLibraryAdapter
 from riputils.adapters.matchers.pgs_winrt_ocr import PgsWinRtOcrMatcher
 from riputils.adapters.metadata.cinemeta import CinemetaMetadataProvider
+from riputils.adapters.metadata.musicbrainz import MusicBrainzMetadataProvider
 from riputils.adapters.metadata.thediscdb import TheDiscDbMetadataProvider
 from riputils.adapters.registry import AdapterRegistry
+from riputils.adapters.rippers.eac import EacRipperAdapter
 from riputils.adapters.rippers.makemkv import MakeMkvRipperAdapter
 from riputils.domain.plan import SelectionPolicy
+from riputils.parsers.eac import normalize_audio_format
 from riputils.ports.protocols import DriveDetectorPort
 
 MAKEMKV_NAMES: Final[tuple[str, ...]] = ("makemkvcon64", "makemkvcon")
@@ -31,6 +35,14 @@ MAKEMKV_FALLBACKS: Final[tuple[str, ...]] = (
     r"C:\Program Files (x86)\MakeMKV\makemkvcon.exe",
     "/Applications/MakeMKV.app/Contents/MacOS/makemkvcon",
     "/usr/bin/makemkvcon",
+)
+EAC_FALLBACKS: Final[tuple[str, ...]] = (
+    r"C:\Program Files (x86)\Exact Audio Copy\EAC.exe",
+    r"C:\Program Files\Exact Audio Copy\EAC.exe",
+)
+METAFLAC_FALLBACKS: Final[tuple[str, ...]] = (
+    r"C:\Program Files (x86)\Exact Audio Copy\Flac\metaflac.exe",
+    r"C:\Program Files\Exact Audio Copy\Flac\metaflac.exe",
 )
 PLEX_SCANNER_FALLBACKS: Final[tuple[str, ...]] = (
     r"C:\Program Files\Plex\Plex Media Server\Plex Media Scanner.exe",
@@ -72,7 +84,7 @@ class AdapterNamesConfig:
 
     identifier: str = "auto"
     metadata: str | tuple[str, ...] = "auto"
-    ripper: str = "makemkv"
+    ripper: str = "auto"
     library: str = "plex"
     matcher: str = "pgs_winrt_ocr"
 
@@ -87,6 +99,7 @@ class ConfigOverrides:
     staging_dir: Path | None = None
     cache_dir: Path | None = None
     makemkv: str | None = None
+    eac: str | None = None
     plex_scanner: str | None = None
     plex_transcoder: str | None = None
     tv_section_id: int | None = None
@@ -94,6 +107,9 @@ class ConfigOverrides:
     preferred_language: str | None = None
     include_extras: bool | None = None
     skip_alt_audio_dupes: bool | None = None
+    audio_format: str | None = None
+    eac_profile: str | None = None
+    keep_eac_log: bool | None = None
     ripper_adapter: str | None = None
     library_adapter: str | None = None
 
@@ -109,6 +125,8 @@ class RipConfig:
     makemkv_exe: str | None
     plex_scanner_exe: str | None
     plex_transcoder_exe: str | None
+    eac_exe: str | None = None
+    metaflac_exe: str | None = None
     music_root: Path | None = None
     tv_library_name: str = "TV Shows"
     movie_library_name: str = "Movies"
@@ -121,6 +139,9 @@ class RipConfig:
     skip_alt_audio_dupes: bool = True
     per_title_skip_threshold_mb: float = 1500.0
     device_error_threshold: int = 10
+    audio_format: str = "flac"
+    eac_profile: str | None = None
+    keep_eac_log: bool = True
     adapters: AdapterNamesConfig = field(default_factory=AdapterNamesConfig)
 
     @property
@@ -179,6 +200,7 @@ def load_config(
     tools_sec = _as_section(raw, "tools")
     plex_sec = _as_section(raw, "plex")
     rip_sec = _as_section(raw, "ripping")
+    audio_sec = _as_section(raw, "audio")
     adapters_sec = _as_section(raw, "adapters")
 
     def resolve_path(override_val: Path | None, toml_key: str, env_key: str, default: Path) -> Path:
@@ -224,6 +246,18 @@ def load_config(
         MAKEMKV_NAMES,
         MAKEMKV_FALLBACKS,
     )
+    eac_exe = find_executable(
+        ovr.eac or (str(tools_sec["eac"]) if tools_sec.get("eac") else None),
+        "RIPUTILS_EAC",
+        ("EAC", "eac"),
+        EAC_FALLBACKS,
+    )
+    metaflac_exe = find_executable(
+        str(tools_sec["metaflac"]) if tools_sec.get("metaflac") else None,
+        "RIPUTILS_METAFLAC",
+        ("metaflac",),
+        METAFLAC_FALLBACKS,
+    )
     plex_scanner_exe = find_executable(
         ovr.plex_scanner or (str(tools_sec["plex_scanner"]) if tools_sec.get("plex_scanner") else None),
         "RIPUTILS_PLEX_SCANNER",
@@ -244,7 +278,7 @@ def load_config(
             adapters_sec.get("metadata", "auto"),
             os.environ.get("RIPUTILS_METADATA_PROVIDERS"),
         ),
-        ripper=ovr.ripper_adapter or str(adapters_sec.get("ripper", "makemkv")),
+        ripper=ovr.ripper_adapter or str(adapters_sec.get("ripper", "auto")),
         library=ovr.library_adapter or str(adapters_sec.get("library", "plex")),
         matcher=str(adapters_sec.get("matcher", "pgs_winrt_ocr")),
     )
@@ -270,6 +304,16 @@ def load_config(
     except (TypeError, ValueError):
         device_error_threshold = 10
 
+    raw_audio_fmt = ovr.audio_format or audio_sec.get("audio_format") or rip_sec.get("audio_format") or "flac"
+    audio_format, _ = normalize_audio_format(str(raw_audio_fmt))
+    raw_eac_profile = ovr.eac_profile or audio_sec.get("eac_profile") or rip_sec.get("eac_profile")
+    eac_profile = str(raw_eac_profile).strip() if raw_eac_profile and str(raw_eac_profile).strip() else None
+    keep_eac_log = (
+        ovr.keep_eac_log
+        if ovr.keep_eac_log is not None
+        else bool(audio_sec.get("keep_eac_log", rip_sec.get("keep_eac_log", True)))
+    )
+
     return RipConfig(
         tv_root=tv_root,
         movie_root=movie_root,
@@ -277,6 +321,8 @@ def load_config(
         staging_dir=staging_dir,
         cache_dir=cache_dir,
         makemkv_exe=makemkv_exe,
+        eac_exe=eac_exe,
+        metaflac_exe=metaflac_exe,
         plex_scanner_exe=plex_scanner_exe,
         plex_transcoder_exe=plex_transcoder_exe,
         tv_library_name=str(plex_sec.get("tv_library_name", "TV Shows")),
@@ -290,6 +336,9 @@ def load_config(
         skip_alt_audio_dupes=skip_alt,
         per_title_skip_threshold_mb=threshold_mb,
         device_error_threshold=device_error_threshold,
+        audio_format=audio_format,
+        eac_profile=eac_profile,
+        keep_eac_log=keep_eac_log,
         adapters=adapters_cfg,
     )
 
@@ -313,17 +362,32 @@ def build_default_registry(cfg: RipConfig) -> AdapterRegistry:
             device_error_threshold=cfg.device_error_threshold,
         )
 
+    def make_eac_ripper() -> EacRipperAdapter:
+        if not cfg.eac_exe:
+            raise RuntimeError(
+                "Exact Audio Copy (EAC.exe) not found. "
+                "Configure it in config.toml [tools] eac or pass --eac."
+            )
+        return EacRipperAdapter(
+            cfg.eac_exe,
+            audio_format=cfg.audio_format,
+            eac_profile=cfg.eac_profile,
+        )
+
     return AdapterRegistry(
         drive_detector=CompositeDriveDetector(detectors),
         identifiers={
             "thediscdb_hash": TheDiscDbHashIdentifier,
+            "musicbrainz_discid": MusicBrainzDiscIdIdentifier,
         },
         metadata_providers={
             "thediscdb": lambda: TheDiscDbMetadataProvider(cache_dir=cfg.cache_dir),
             "cinemeta": CinemetaMetadataProvider,
+            "musicbrainz": lambda: MusicBrainzMetadataProvider(cache_dir=cfg.cache_dir),
         },
         rippers={
             "makemkv": make_makemkv_ripper,
+            "eac": make_eac_ripper,
         },
         libraries={
             "plex": lambda: PlexLibraryAdapter(
@@ -331,6 +395,7 @@ def build_default_registry(cfg: RipConfig) -> AdapterRegistry:
                 movie_root=cfg.movie_root,
                 music_root=cfg.music_root,
                 plex_scanner_exe=cfg.plex_scanner_exe,
+                metaflac_exe=cfg.metaflac_exe,
                 tv_library_name=cfg.tv_library_name,
                 movie_library_name=cfg.movie_library_name,
                 music_library_name=cfg.music_library_name,

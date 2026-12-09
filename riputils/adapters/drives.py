@@ -7,6 +7,7 @@ import string
 import subprocess
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from riputils.domain.source import DiscMediaKind, OpticalDrive
@@ -85,17 +86,29 @@ class WindowsCdromDriveDetector(DriveDetectorPort):
 
 
 class CompositeDriveDetector(DriveDetectorPort):
-    """Tries detectors in priority order so drive discovery works before selecting a ripper."""
+    """Merges drive discoveries across detectors so Audio CDs surface even if MakeMKV omits or marks them UNKNOWN."""
 
     def __init__(self, detectors: Sequence[DriveDetectorPort]) -> None:
         self._detectors = tuple(detectors)
 
     def detect_loaded_drives(self) -> Sequence[OpticalDrive]:
+        by_code: dict[str, OpticalDrive] = {}
         for detector in self._detectors:
-            found = detector.detect_loaded_drives()
-            if found:
-                return found
-        return ()
+            for drv in detector.detect_loaded_drives():
+                key = drv.drive_code.upper()
+                existing = by_code.get(key)
+                if existing is None:
+                    by_code[key] = drv
+                elif (
+                    existing.media_kind == DiscMediaKind.UNKNOWN
+                    and drv.media_kind != DiscMediaKind.UNKNOWN
+                ):
+                    by_code[key] = replace(
+                        existing,
+                        media_kind=drv.media_kind,
+                        disc_label=existing.disc_label or drv.disc_label,
+                    )
+        return list(by_code.values()) if by_code else ()
 
 
 def select_optical_drive(

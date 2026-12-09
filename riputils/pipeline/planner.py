@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import assert_never
 
 from riputils.domain.catalog import (
+    AlbumWork,
     CatalogDisc,
     CatalogItem,
     CatalogTrack,
@@ -41,6 +42,8 @@ def compute_min_duration_sec(
     """Calculate the minimum track scan duration from wanted catalog tracks."""
     if explicit_override is not None:
         return explicit_override
+    if isinstance(catalog.work, AlbumWork):
+        return 0
 
     wanted_durations = [
         tr.duration_sec

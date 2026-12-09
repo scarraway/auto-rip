@@ -30,6 +30,7 @@ class CliArgs:
     staging_dir: Path | None
     cache_dir: Path | None
     makemkv: str | None
+    eac: str | None
     plex_scanner: str | None
     plex_transcoder: str | None
     ripper: str | None
@@ -59,6 +60,7 @@ class CliArgs:
             staging_dir=self.staging_dir,
             cache_dir=self.cache_dir,
             makemkv=self.makemkv,
+            eac=self.eac,
             plex_scanner=self.plex_scanner,
             plex_transcoder=self.plex_transcoder,
             preferred_language=self.lang,
@@ -80,6 +82,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--staging-dir", type=Path, help="Override temporary staging directory.")
     parser.add_argument("--cache-dir", type=Path, help="Override metadata cache directory.")
     parser.add_argument("--makemkv", help="Override path to makemkvcon64 / makemkvcon.")
+    parser.add_argument("--eac", help="Override path to Exact Audio Copy (EAC.exe).")
     parser.add_argument("--plex-scanner", help="Override path to Plex Media Scanner.")
     parser.add_argument("--plex-transcoder", help="Override path to Plex Transcoder or ffmpeg.")
     parser.add_argument("--ripper", help="Override ripper adapter name (e.g. 'makemkv', 'auto').")
@@ -143,6 +146,7 @@ def parse_cli_args(argv: list[str] | None = None) -> tuple[argparse.ArgumentPars
         staging_dir=ns.staging_dir,
         cache_dir=ns.cache_dir,
         makemkv=ns.makemkv,
+        eac=ns.eac,
         plex_scanner=ns.plex_scanner,
         plex_transcoder=ns.plex_transcoder,
         ripper=ns.ripper,
@@ -201,6 +205,7 @@ def main(argv: list[str] | None = None) -> int:
                 use_cache=not args.no_cache,
                 force_per_track=args.only_wanted,
                 trigger_library_scan=not args.no_scan,
+                keep_eac_log=cfg.keep_eac_log,
                 per_title_skip_threshold_mb=cfg.per_title_skip_threshold_mb,
             ),
         )
@@ -242,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
         staging_root=cfg.staging_dir,
         force_per_track=args.only_wanted,
         trigger_library_scan=not args.no_scan,
+        keep_eac_log=cfg.keep_eac_log,
     )
     print("\nAll done!")
     return 0
