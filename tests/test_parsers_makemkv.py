@@ -3,7 +3,14 @@ from __future__ import annotations
 
 import unittest
 
-from riputils.parsers.makemkv import MakeMkvTrackHandle, parse_disc_info, parse_drive_list
+from riputils.parsers.makemkv import (
+    MakeMkvTrackHandle,
+    extract_failing_stream,
+    is_device_read_error_message,
+    parse_disc_info,
+    parse_drive_list,
+    parse_makemkv_progress_line,
+)
 
 
 class TestParsersMakeMkv(unittest.TestCase):
@@ -51,6 +58,42 @@ class TestParsersMakeMkv(unittest.TestCase):
             tr.native_handle,
             MakeMkvTrackHandle(tid=0, output_filename="Sample_t00.mkv"),
         )
+
+    def test_parse_makemkv_progress_line(self) -> None:
+        prgv = parse_makemkv_progress_line("PRGV:32768,16384,65536")
+        assert prgv is not None
+        self.assertEqual(prgv.kind, "prgv")
+        self.assertAlmostEqual(prgv.current_pct, 50.0)
+        self.assertAlmostEqual(prgv.total_pct, 25.0)
+
+        prgc = parse_makemkv_progress_line('PRGC:5014,0,"Saving to MKV file"')
+        assert prgc is not None
+        self.assertEqual(prgc.kind, "prgc")
+        self.assertEqual(prgc.text, "Saving to MKV file")
+
+        prgt = parse_makemkv_progress_line('PRGT:5018,0,"Saving 1 titles"')
+        assert prgt is not None
+        self.assertEqual(prgt.kind, "prgt")
+        self.assertEqual(prgt.text, "Saving 1 titles")
+
+        self.assertIsNone(parse_makemkv_progress_line('MSG:1005,0,1,"MakeMKV v1.17.7"'))
+        msg = parse_makemkv_progress_line('MSG:5011,0,0,"Operation successfully completed"')
+        assert msg is not None
+        self.assertEqual(msg.kind, "msg")
+        self.assertEqual(msg.text, "Operation successfully completed")
+
+    def test_device_read_error_detection_and_stream_extraction(self) -> None:
+        os_err = "Error 'OS error - STATUS_DEVICE_DATA_ERROR' occurred while reading '\\Device\\CdRom0' at offset '11082596352'"
+        scsi_err = "Error 'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR' occurred while reading '/BDMV/STREAM/00153.m2ts' at offset '1234'"
+        ok_msg = "Operation successfully completed"
+
+        self.assertTrue(is_device_read_error_message(os_err))
+        self.assertTrue(is_device_read_error_message(scsi_err))
+        self.assertFalse(is_device_read_error_message(ok_msg))
+
+        self.assertIsNone(extract_failing_stream(os_err))
+        self.assertEqual(extract_failing_stream(scsi_err), "00153.m2ts")
+        self.assertIsNone(extract_failing_stream(ok_msg))
 
 
 if __name__ == "__main__":

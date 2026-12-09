@@ -1,7 +1,8 @@
 """Selection policies, library output placements, and execution plan models."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -17,6 +18,16 @@ class SelectionPolicy:
     include_extras: bool = True
     skip_alt_audio_dupes: bool = True
     skip_existing: bool = True
+    excluded_track_ids: frozenset[str] = frozenset()
+    included_track_ids: frozenset[str] = frozenset()
+
+    def with_excluded_tracks(self, track_ids: Iterable[str]) -> SelectionPolicy:
+        """Return a copy of this policy with the given source track IDs excluded."""
+        return replace(self, excluded_track_ids=frozenset(track_ids))
+
+    def with_included_tracks(self, track_ids: Iterable[str]) -> SelectionPolicy:
+        """Return a copy of this policy with the given source track IDs explicitly opted in."""
+        return replace(self, included_track_ids=frozenset(track_ids))
 
 
 class TrackDisposition(StrEnum):
@@ -68,11 +79,17 @@ class PlannedTrack:
     placement: LibraryPlacement | None
 
     def is_skipped_by_policy(self, policy: SelectionPolicy) -> bool:
+        if self.source.track_id in policy.included_track_ids:
+            return False
+        if self.source.track_id in policy.excluded_track_ids:
+            return True
         if self.disposition == TrackDisposition.SKIP:
             return True
         return self.disposition == TrackDisposition.ALT_AUDIO and policy.skip_alt_audio_dupes
 
     def should_extract(self, policy: SelectionPolicy) -> bool:
+        if self.source.track_id in policy.included_track_ids:
+            return self.placement is not None
         if self.is_skipped_by_policy(policy):
             return False
         if self.placement is None:

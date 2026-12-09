@@ -20,6 +20,8 @@ movie_root = "/path/to/Media/Movies"
 [adapters]
 # Pluggable adapter selection ('auto' resolves dynamically from disc format / loaded metadata)
 identifier = "auto"
+# Metadata providers can be "auto", a single name, or an ordered priority list:
+# metadata = ["thediscdb", "cinemeta"]
 metadata = "auto"
 ripper = "makemkv"
 library = "plex"
@@ -40,3 +42,5 @@ include_extras = true
 skip_alt_audio_dupes = true
 # Minimum unwanted track size (MB) before switching from single-pass 'all' to per-title ripping
 per_title_skip_threshold_mb = 1500
+# Abort a MakeMKV rip early after N device/medium read error messages (0 = disable, env: RIPUTILS_DEVICE_ERROR_THRESHOLD)
+device_error_threshold = 10

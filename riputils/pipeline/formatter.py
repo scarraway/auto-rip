@@ -50,7 +50,10 @@ def format_rip_plan_table(plan: RipPlan, policy: SelectionPolicy) -> str:
         dur_str = format_duration(src.duration_sec)
         size_str = format_size_human(src.size_bytes)
 
-        if pt.disposition == TrackDisposition.ALT_AUDIO and policy.skip_alt_audio_dupes:
+        if src.track_id in policy.excluded_track_ids:
+            action_label = "USER_SKIP"
+            skip_count += 1
+        elif pt.disposition == TrackDisposition.ALT_AUDIO and policy.skip_alt_audio_dupes:
             action_label = "SKIP(LANG)"
             skip_count += 1
         elif pt.disposition == TrackDisposition.SKIP:

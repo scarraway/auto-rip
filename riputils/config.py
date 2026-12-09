@@ -17,6 +17,7 @@ from riputils.adapters.drives import (
 from riputils.adapters.identifiers.discdb_hash import TheDiscDbHashIdentifier
 from riputils.adapters.libraries.plex import PlexLibraryAdapter
 from riputils.adapters.matchers.pgs_winrt_ocr import PgsWinRtOcrMatcher
+from riputils.adapters.metadata.cinemeta import CinemetaMetadataProvider
 from riputils.adapters.metadata.thediscdb import TheDiscDbMetadataProvider
 from riputils.adapters.registry import AdapterRegistry
 from riputils.adapters.rippers.makemkv import MakeMkvRipperAdapter
@@ -70,7 +71,7 @@ class AdapterNamesConfig:
     """Configured adapter keys from `[adapters]` in `config.toml` (supports `'auto'`)."""
 
     identifier: str = "auto"
-    metadata: str = "auto"
+    metadata: str | tuple[str, ...] = "auto"
     ripper: str = "makemkv"
     library: str = "plex"
     matcher: str = "pgs_winrt_ocr"
@@ -119,6 +120,7 @@ class RipConfig:
     include_extras: bool = True
     skip_alt_audio_dupes: bool = True
     per_title_skip_threshold_mb: float = 1500.0
+    device_error_threshold: int = 10
     adapters: AdapterNamesConfig = field(default_factory=AdapterNamesConfig)
 
     @property
@@ -143,6 +145,19 @@ def _as_optional_int(val: Any) -> int | None:
         return val
     s = str(val).strip()
     return int(s) if s.isdigit() else None
+
+
+def _parse_metadata_adapters(raw: Any, env_val: str | None) -> str | tuple[str, ...]:
+    source: Any = env_val if env_val is not None and env_val.strip() else raw
+    if isinstance(source, (list, tuple)):
+        items = tuple(str(item).strip() for item in source if str(item).strip())
+        return items or "auto"
+    if isinstance(source, str):
+        parts = tuple(part.strip() for part in source.split(",") if part.strip())
+        if not parts:
+            return "auto"
+        return parts[0] if len(parts) == 1 else parts
+    return "auto"
 
 
 def load_config(
@@ -225,7 +240,10 @@ def load_config(
 
     adapters_cfg = AdapterNamesConfig(
         identifier=str(adapters_sec.get("identifier", "auto")),
-        metadata=str(adapters_sec.get("metadata", "auto")),
+        metadata=_parse_metadata_adapters(
+            adapters_sec.get("metadata", "auto"),
+            os.environ.get("RIPUTILS_METADATA_PROVIDERS"),
+        ),
         ripper=ovr.ripper_adapter or str(adapters_sec.get("ripper", "makemkv")),
         library=ovr.library_adapter or str(adapters_sec.get("library", "plex")),
         matcher=str(adapters_sec.get("matcher", "pgs_winrt_ocr")),
@@ -244,6 +262,13 @@ def load_config(
     )
     raw_threshold = rip_sec.get("per_title_skip_threshold_mb", 1500.0)
     threshold_mb = float(raw_threshold) if isinstance(raw_threshold, int | float | str) else 1500.0
+
+    env_err_thresh = os.environ.get("RIPUTILS_DEVICE_ERROR_THRESHOLD")
+    raw_err_thresh = env_err_thresh if env_err_thresh is not None else rip_sec.get("device_error_threshold", 10)
+    try:
+        device_error_threshold = max(0, int(raw_err_thresh))
+    except (TypeError, ValueError):
+        device_error_threshold = 10
 
     return RipConfig(
         tv_root=tv_root,
@@ -264,6 +289,7 @@ def load_config(
         include_extras=inc_extras,
         skip_alt_audio_dupes=skip_alt,
         per_title_skip_threshold_mb=threshold_mb,
+        device_error_threshold=device_error_threshold,
         adapters=adapters_cfg,
     )
 
@@ -284,6 +310,7 @@ def build_default_registry(cfg: RipConfig) -> AdapterRegistry:
         return MakeMkvRipperAdapter(
             cfg.makemkv_exe,
             per_title_skip_threshold_mb=cfg.per_title_skip_threshold_mb,
+            device_error_threshold=cfg.device_error_threshold,
         )
 
     return AdapterRegistry(
@@ -293,6 +320,7 @@ def build_default_registry(cfg: RipConfig) -> AdapterRegistry:
         },
         metadata_providers={
             "thediscdb": lambda: TheDiscDbMetadataProvider(cache_dir=cfg.cache_dir),
+            "cinemeta": CinemetaMetadataProvider,
         },
         rippers={
             "makemkv": make_makemkv_ripper,

@@ -5,6 +5,7 @@ import ctypes
 import os
 import string
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -124,3 +125,45 @@ def select_optical_drive(
 
     available = ", ".join(d.drive_code for d in drives) or "none"
     raise ValueError(f"Drive '{requested_drive}' not found among loaded drives ({available}).")
+
+
+def eject_optical_drive(drive: OpticalDrive) -> bool:
+    """Attempt to eject the given optical drive tray across Windows, macOS, and Linux."""
+    if os.name == "nt":
+        if len(drive.drive_code) == 2 and drive.drive_code.endswith(":"):
+            letter = drive.drive_code[0].upper()
+            windll = getattr(ctypes, "windll", None)
+            winmm = getattr(windll, "winmm", None) if windll is not None else None
+            if winmm is not None:
+                alias = f"rip_eject_{letter}"
+                open_rc = winmm.mciSendStringW(
+                    f"open {letter}: type cdaudio alias {alias}", None, 0, None
+                )
+                if open_rc == 0:
+                    try:
+                        eject_rc = winmm.mciSendStringW(
+                            f"set {alias} door open", None, 0, None
+                        )
+                        if eject_rc == 0:
+                            return True
+                    finally:
+                        winmm.mciSendStringW(f"close {alias}", None, 0, None)
+
+            ps_cmd = (
+                f'(New-Object -ComObject Shell.Application).Namespace(17)'
+                f'.ParseName("{letter}:").InvokeVerb("Eject")'
+            )
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True,
+                check=False,
+            )
+            return res.returncode == 0
+        return False
+
+    if sys.platform == "darwin":
+        res = subprocess.run(["drutil", "eject"], capture_output=True, check=False)
+        return res.returncode == 0
+
+    res = subprocess.run(["eject", str(drive.mount_path)], capture_output=True, check=False)
+    return res.returncode == 0

@@ -338,7 +338,7 @@ class TestCliEntrypoints(unittest.TestCase):
                 patch("builtins.input", return_value="n"),
                 patch.object(RipPipeline, "execute") as exec_mock,
             ):
-                rc = auto_rip.main(["--config", str(cfg_path)])
+                rc = auto_rip.main(["--config", str(cfg_path), "--no-tui"])
                 self.assertEqual(rc, 0)
                 exec_mock.assert_not_called()
 

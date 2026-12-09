@@ -1,7 +1,7 @@
 """Extensible AdapterRegistry supporting config defaults and post-metadata ripper/library selection."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from riputils.domain.catalog import CatalogDisc, MediaWork
@@ -28,7 +28,7 @@ class AdapterRegistry:
     matchers: dict[str, Callable[[], ContentMatcherPort]] = field(default_factory=dict)
 
     default_identifier: str = "auto"
-    default_metadata: str = "auto"
+    default_metadata: str | tuple[str, ...] = "auto"
     default_ripper: str = "auto"
     default_library: str = "plex"
     default_matcher: str = "pgs_winrt_ocr"
@@ -50,22 +50,58 @@ class AdapterRegistry:
                 return adapter
         raise LookupError(f"No registered disc identifier supports drive {drive.drive_code}.")
 
+    @staticmethod
+    def _normalize_provider_choices(choice: str | Sequence[str]) -> list[str]:
+        if isinstance(choice, str):
+            parts = [part.strip() for part in choice.split(",") if part.strip()]
+            return parts or ["auto"]
+        parts = [str(part).strip() for part in choice if str(part).strip()]
+        return parts or ["auto"]
+
+    def resolve_metadata_providers(
+        self,
+        fingerprint: DiscFingerprint | None = None,
+        preferred: str | Sequence[str] | None = None,
+        *,
+        require_fingerprint_support: bool = False,
+    ) -> list[MetadataProviderPort]:
+        """Resolve configured metadata providers in priority order."""
+        choice = preferred if preferred is not None else self.default_metadata
+        names = self._normalize_provider_choices(choice)
+
+        providers: list[MetadataProviderPort] = []
+        seen: set[str] = set()
+        for name in names:
+            if name == "auto":
+                for key, factory in self.metadata_providers.items():
+                    if key not in seen:
+                        seen.add(key)
+                        providers.append(factory())
+                continue
+            if name not in self.metadata_providers:
+                raise KeyError(f"Unknown metadata provider adapter '{name}'.")
+            if name not in seen:
+                seen.add(name)
+                providers.append(self.metadata_providers[name]())
+
+        if require_fingerprint_support and fingerprint is not None:
+            providers = [p for p in providers if p.supports_fingerprint(fingerprint)]
+
+        return providers
+
     def resolve_metadata_provider(
         self,
         fingerprint: DiscFingerprint | None = None,
-        preferred: str | None = None,
+        preferred: str | Sequence[str] | None = None,
     ) -> MetadataProviderPort:
-        choice = preferred or self.default_metadata
-        if choice != "auto":
-            if choice not in self.metadata_providers:
-                raise KeyError(f"Unknown metadata provider adapter '{choice}'.")
-            return self.metadata_providers[choice]()
-
-        for factory in self.metadata_providers.values():
-            provider = factory()
-            if fingerprint is None or provider.supports_fingerprint(fingerprint):
-                return provider
-        raise LookupError("No registered metadata provider matched the disc fingerprint.")
+        providers = self.resolve_metadata_providers(
+            fingerprint=fingerprint,
+            preferred=preferred,
+            require_fingerprint_support=fingerprint is not None,
+        )
+        if not providers:
+            raise LookupError("No registered metadata provider matched the disc fingerprint.")
+        return providers[0]
 
     def resolve_ripper(
         self,

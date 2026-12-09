@@ -599,6 +599,62 @@ class TestMakeMkvPlexOcrAndRegistry(unittest.TestCase):
         with self.assertRaises(KeyError):
             reg.resolve_matcher(preferred="missing")
 
+    def test_makemkv_early_abort_and_per_track_continuation(self) -> None:
+        from riputils.adapters.rippers.makemkv import MakeMkvRipperAdapter
+        from riputils.parsers.makemkv import MakeMkvTrackHandle
+        from riputils.pipeline.events import DiscReadError, NullProgressObserver
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            staging = tmp_path / "staging"
+            drv = OpticalDrive("D:", Path("D:\\"), "BD", "DISC", DiscMediaKind.BLURAY, 0)
+            t0 = SourceTrack(
+                "00", 0, "00001.mpls", 1200, 100, ("eng",), ".mkv", (),
+                native_handle=MakeMkvTrackHandle(0, "t00.mkv"),
+            )
+            t1 = SourceTrack(
+                "01", 1, "00002.mpls", 1200, 100, ("eng",), ".mkv", (),
+                native_handle=MakeMkvTrackHandle(1, "t01.mkv"),
+            )
+
+            adapter = MakeMkvRipperAdapter("makemkvcon64", device_error_threshold=2)
+            adapter.set_observer(NullProgressObserver())
+
+            bad_lines = [
+                'MSG:2003,0,1,"Error \'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR\' occurred while reading \'/BDMV/STREAM/00153.m2ts\' at offset \'10\'"\n',
+                'MSG:2003,0,1,"Error \'Scsi error - MEDIUM ERROR:L-EC UNCORRECTABLE ERROR\' occurred while reading \'/BDMV/STREAM/00153.m2ts\' at offset \'20\'"\n',
+                'MSG:2003,0,1,"Should not reach third line"\n',
+            ]
+            bad_proc = MagicMock()
+            bad_proc.stdout = iter(bad_lines)
+            bad_proc.wait.return_value = 0
+
+            good_proc = MagicMock()
+            good_proc.stdout = iter(['MSG:5011,0,0,"Operation successfully completed"\n'])
+            good_proc.wait.return_value = 0
+
+            def popen_side_effect(cmd: list[str], **_kwargs: object) -> MagicMock:
+                # Track 0 fails early; Track 1 succeeds and writes staged file
+                if cmd[-2] == "0":
+                    return bad_proc
+                (staging / "t01.mkv").write_bytes(b"x" * 100)
+                return good_proc
+
+            with patch("subprocess.Popen", side_effect=popen_side_effect):
+                artifacts: list[object] = []
+                with self.assertRaises(DiscReadError) as ctx:
+                    for art in adapter.extract_tracks(
+                        drv, [t0, t1], [t0, t1], staging, min_duration_sec=60, force_per_track=True
+                    ):
+                        artifacts.append(art)
+
+                self.assertEqual(len(artifacts), 1)
+                bad_proc.kill.assert_called_once()
+                self.assertEqual(ctx.exception.failed_track_ids, ("00",))
+                self.assertEqual(ctx.exception.failing_streams, ("00153.m2ts",))
+                self.assertEqual(ctx.exception.error_count, 2)
+                self.assertEqual(ctx.exception.completed_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

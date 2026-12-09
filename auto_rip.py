@@ -16,6 +16,7 @@ from pathlib import Path
 
 from riputils.config import ConfigOverrides, build_default_registry, load_config
 from riputils.pipeline import RipPipeline, UnmatchedDiscError, format_rip_plan_table
+from riputils.tui import AutoRipApp, TuiRunOptions
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,8 @@ class CliArgs:
     plan: bool
     yes: bool
     no_scan: bool
+    no_tui: bool
+    exclude_tracks: tuple[str, ...]
     ocr_rename: Path | None
     show: str | None
     season: int
@@ -100,10 +103,33 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--plan", action="store_true", help="Dry-run: print track plan and exit.")
     parser.add_argument("--yes", "-y", action="store_true", help="Start ripping without prompt.")
     parser.add_argument("--no-scan", action="store_true", help="Skip library scan after ingesting.")
+    parser.add_argument(
+        "--no-tui",
+        action="store_true",
+        help="Run in classic CLI mode instead of launching the interactive TUI.",
+    )
+    parser.add_argument(
+        "--exclude-track",
+        action="append",
+        default=[],
+        dest="exclude_tracks",
+        help="Exclude a source track ID (e.g. 02 or 2) from ripping. Repeatable.",
+    )
     parser.add_argument("--ocr-rename", type=Path, help="Offline subtitle OCR rename mode on a folder.")
     parser.add_argument("--show", help="Show name for --ocr-rename mode.")
     parser.add_argument("--season", type=int, default=1, help="Season number for --ocr-rename mode.")
     return parser
+
+
+def _normalize_excluded_tracks(raw_ids: list[str]) -> tuple[str, ...]:
+    normalized: list[str] = []
+    for raw in raw_ids:
+        for part in raw.split(","):
+            token = part.strip()
+            if not token:
+                continue
+            normalized.append(f"{int(token):02d}" if token.isdigit() else token)
+    return tuple(dict.fromkeys(normalized))
 
 
 def parse_cli_args(argv: list[str] | None = None) -> tuple[argparse.ArgumentParser, CliArgs]:
@@ -132,6 +158,8 @@ def parse_cli_args(argv: list[str] | None = None) -> tuple[argparse.ArgumentPars
         plan=bool(ns.plan),
         yes=bool(ns.yes),
         no_scan=bool(ns.no_scan),
+        no_tui=bool(ns.no_tui),
+        exclude_tracks=_normalize_excluded_tracks(list(ns.exclude_tracks)),
         ocr_rename=ns.ocr_rename,
         show=ns.show,
         season=int(ns.season),
@@ -159,7 +187,25 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    policy = cfg.selection_policy
+    policy = cfg.selection_policy.with_excluded_tracks(args.exclude_tracks)
+
+    if not args.no_tui and not args.plan and not args.yes:
+        app = AutoRipApp(
+            pipeline,
+            TuiRunOptions(
+                policy=policy,
+                staging_dir=cfg.staging_dir,
+                requested_drive=args.drive,
+                fallback_query=args.query,
+                min_duration_override=args.minlength,
+                use_cache=not args.no_cache,
+                force_per_track=args.only_wanted,
+                trigger_library_scan=not args.no_scan,
+                per_title_skip_threshold_mb=cfg.per_title_skip_threshold_mb,
+            ),
+        )
+        return app.run() or 0
+
     try:
         session = pipeline.prepare(
             policy=policy,

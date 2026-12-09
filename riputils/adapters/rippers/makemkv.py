@@ -18,9 +18,20 @@ from riputils.domain.source import (
 )
 from riputils.parsers.makemkv import (
     MakeMkvTrackHandle,
+    extract_failing_stream,
+    is_device_read_error_message,
     parse_disc_info,
     parse_drive_list,
     parse_makemkv_messages,
+    parse_makemkv_progress_line,
+)
+from riputils.pipeline.events import (
+    DiscReadError,
+    LogMessageEvent,
+    PipelineEvent,
+    ProgressObserver,
+    RipProgressEvent,
+    TrackStatusEvent,
 )
 from riputils.ports.protocols import DiscRipperPort
 
@@ -47,10 +58,101 @@ class MakeMkvRipperAdapter(DiscRipperPort):
         makemkv_exe: str,
         *,
         per_title_skip_threshold_mb: float = 1500.0,
+        device_error_threshold: int = 10,
     ) -> None:
         self._makemkv_exe = makemkv_exe
         self._per_title_skip_threshold_mb = per_title_skip_threshold_mb
+        self._device_error_threshold = max(0, device_error_threshold)
         self._disc_spec_cache: dict[str, str] = {}
+        self._observer: ProgressObserver | None = None
+
+    def set_observer(self, observer: ProgressObserver | None) -> None:
+        """Attach or clear a structured progress observer for extraction."""
+        self._observer = observer
+
+    def _emit(self, event: PipelineEvent) -> None:
+        if self._observer is not None:
+            self._observer.on_event(event)
+        elif isinstance(event, LogMessageEvent):
+            print(event.message)
+
+    def _run_makemkv_rip(self, cmd_args: list[str]) -> None:
+        if self._observer is None:
+            subprocess.run([self._makemkv_exe, "--progress=-same", *cmd_args], check=True)
+            return
+
+        cmd = [self._makemkv_exe, "-r", "--progress=-stdout", *cmd_args]
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="ignore",
+            bufsize=1,
+        )
+        task_name = ""
+        subtask_name = ""
+        device_error_count = 0
+        failing_streams: list[str] = []
+        aborted_early = False
+        try:
+            if proc.stdout is not None:
+                for raw_line in proc.stdout:
+                    parsed = parse_makemkv_progress_line(raw_line)
+                    if parsed is None:
+                        continue
+                    if parsed.kind == "prgt":
+                        task_name = parsed.text
+                    elif parsed.kind == "prgc":
+                        subtask_name = parsed.text
+                    elif parsed.kind == "prgv":
+                        self._emit(
+                            RipProgressEvent(
+                                current_pct=parsed.current_pct,
+                                total_pct=parsed.total_pct,
+                                task_name=task_name,
+                                subtask_name=subtask_name,
+                            )
+                        )
+                    elif parsed.kind == "msg":
+                        if is_device_read_error_message(parsed.text):
+                            device_error_count += 1
+                            stream = extract_failing_stream(parsed.text)
+                            if stream and stream not in failing_streams:
+                                failing_streams.append(stream)
+                            self._emit(LogMessageEvent(parsed.text, level="error"))
+                            if (
+                                self._device_error_threshold > 0
+                                and device_error_count >= self._device_error_threshold
+                            ):
+                                aborted_early = True
+                                self._emit(
+                                    LogMessageEvent(
+                                        f"Aborting MakeMKV early after {device_error_count} "
+                                        "device/medium read error(s).",
+                                        level="error",
+                                    )
+                                )
+                                proc.kill()
+                                break
+                        else:
+                            self._emit(LogMessageEvent(parsed.text))
+            rc = proc.wait()
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        if aborted_early or (rc != 0 and device_error_count > 0):
+            stream_note = (
+                f" while reading {', '.join(failing_streams)}" if failing_streams else ""
+            )
+            raise DiscReadError(
+                f"Disc read failed{stream_note} ({device_error_count} device/medium error(s)).",
+                failing_streams=tuple(failing_streams),
+                error_count=device_error_count,
+            )
+        if rc != 0:
+            raise subprocess.CalledProcessError(rc, cmd)
 
     @property
     def name(self) -> str:
@@ -112,6 +214,9 @@ class MakeMkvRipperAdapter(DiscRipperPort):
         disc_spec = self._resolve_disc_specifier(drive)
         cmd = [self._makemkv_exe, "-r", f"--minlength={min_duration_sec}", "info", disc_spec]
         res = subprocess.run(cmd, capture_output=True, text=True, errors="ignore", check=False)
+        for msg in parse_makemkv_messages(res.stdout):
+            if is_device_read_error_message(msg):
+                self._emit(LogMessageEvent(msg, level="error"))
         disc = parse_disc_info(res.stdout, drive=drive)
         if not disc.tracks:
             details = "; ".join(parse_makemkv_messages(res.stdout)[-3:])
@@ -146,11 +251,12 @@ class MakeMkvRipperAdapter(DiscRipperPort):
             staged_file = staging_dir / handle.output_filename
             if staged_file.is_file():
                 if _is_staged_file_complete(staged_file, track.size_bytes):
-                    print(f"[RECOVERED STAGED] {staged_file.name}")
+                    self._emit(LogMessageEvent(f"[RECOVERED STAGED] {staged_file.name}"))
+                    self._emit(TrackStatusEvent(track.track_id, "recovered", staged_file.name))
                     yield ExtractedArtifact(source_track=track, staged_path=staged_file)
                     continue
                 staged_file.unlink(missing_ok=True)
-                print(f"[CLEANED PARTIAL STAGED] {staged_file.name}")
+                self._emit(LogMessageEvent(f"[CLEANED PARTIAL STAGED] {staged_file.name}"))
             remaining_tracks.append(track)
 
         if not remaining_tracks:
@@ -166,51 +272,103 @@ class MakeMkvRipperAdapter(DiscRipperPort):
         )
 
         if use_per_title:
-            print(
-                f"Ripping {len(remaining_tracks)} track(s) individually "
-                f"(skipping {skipped_mb:.0f} MB of already-present/unwanted tracks)..."
+            self._emit(
+                LogMessageEvent(
+                    f"Ripping {len(remaining_tracks)} track(s) individually "
+                    f"(skipping {skipped_mb:.0f} MB of already-present/unwanted tracks)..."
+                )
             )
+            completed_count = 0
+            failed_track_ids: list[str] = []
+            failing_streams: list[str] = []
+            total_error_count = 0
             for idx, track in enumerate(remaining_tracks, 1):
                 handle = self._require_handle(track)
-                print(
-                    f"\n[{idx}/{len(remaining_tracks)}] Ripping T{handle.tid:02d} ({track.source_name}) ..."
-                )
-                cmd = [
-                    self._makemkv_exe,
-                    "--progress=-same",
-                    f"--minlength={min_duration_sec}",
-                    "mkv",
-                    disc_spec,
-                    str(handle.tid),
-                    str(staging_dir),
-                ]
-                subprocess.run(cmd, check=True)
                 staged_file = staging_dir / handle.output_filename
+                self._emit(
+                    LogMessageEvent(
+                        f"[{idx}/{len(remaining_tracks)}] Ripping T{handle.tid:02d} ({track.source_name}) ..."
+                    )
+                )
+                self._emit(TrackStatusEvent(track.track_id, "ripping", track.source_name))
+                try:
+                    self._run_makemkv_rip(
+                        [
+                            f"--minlength={min_duration_sec}",
+                            "mkv",
+                            disc_spec,
+                            str(handle.tid),
+                            str(staging_dir),
+                        ]
+                    )
+                except (DiscReadError, subprocess.CalledProcessError) as exc:
+                    if staged_file.is_file() and not _is_staged_file_complete(
+                        staged_file, track.size_bytes
+                    ):
+                        staged_file.unlink(missing_ok=True)
+                    failed_track_ids.append(track.track_id)
+                    if isinstance(exc, DiscReadError):
+                        total_error_count += exc.error_count
+                        for stream in exc.failing_streams:
+                            if stream not in failing_streams:
+                                failing_streams.append(stream)
+                    self._emit(TrackStatusEvent(track.track_id, "failed", str(exc)))
+                    self._emit(
+                        LogMessageEvent(
+                            f"[FAILED] T{handle.tid:02d} ({track.source_name}): {exc}",
+                            level="error",
+                        )
+                    )
+                    continue
+
                 if staged_file.is_file():
+                    completed_count += 1
                     yield ExtractedArtifact(source_track=track, staged_path=staged_file)
+
+            if failed_track_ids:
+                stream_note = (
+                    f" ({', '.join(failing_streams)})" if failing_streams else ""
+                )
+                raise DiscReadError(
+                    f"Disc read error on {len(failed_track_ids)} track(s){stream_note}; "
+                    f"{completed_count} track(s) succeeded.",
+                    failed_track_ids=tuple(failed_track_ids),
+                    failing_streams=tuple(failing_streams),
+                    error_count=total_error_count,
+                    completed_count=completed_count,
+                )
         else:
-            print(
-                f"Ripping disc in single pass (all tracks >= {min_duration_sec}s) into {staging_dir} ..."
+            self._emit(
+                LogMessageEvent(
+                    f"Ripping disc in single pass (all tracks >= {min_duration_sec}s) into {staging_dir} ..."
+                )
             )
-            cmd = [
-                self._makemkv_exe,
-                "--progress=-same",
-                f"--minlength={min_duration_sec}",
-                "mkv",
-                disc_spec,
-                "all",
-                str(staging_dir),
-            ]
+            for track in remaining_tracks:
+                self._emit(TrackStatusEvent(track.track_id, "ripping", track.source_name))
             wanted_by_filename = {
                 self._require_handle(track).output_filename: track for track in remaining_tracks
             }
             rip_error: BaseException | None = None
             try:
-                subprocess.run(cmd, check=True)
-            except (subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+                self._run_makemkv_rip(
+                    [
+                        f"--minlength={min_duration_sec}",
+                        "mkv",
+                        disc_spec,
+                        "all",
+                        str(staging_dir),
+                    ]
+                )
+            except (DiscReadError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
                 rip_error = exc
-                print("\nSingle-pass rip interrupted; salvaging completed tracks from staging...")
+                self._emit(
+                    LogMessageEvent(
+                        "Single-pass rip interrupted; salvaging completed tracks from staging...",
+                        level="warning",
+                    )
+                )
 
+            yielded_ids: set[str] = set()
             for fname in sorted(os.listdir(staging_dir)):
                 fpath = staging_dir / fname
                 if not fpath.is_file():
@@ -220,15 +378,30 @@ class MakeMkvRipperAdapter(DiscRipperPort):
                     if rip_error is None or _is_staged_file_complete(
                         fpath, matched_track.size_bytes
                     ):
+                        yielded_ids.add(matched_track.track_id)
                         yield ExtractedArtifact(source_track=matched_track, staged_path=fpath)
                     else:
                         fpath.unlink(missing_ok=True)
-                        print(f"[DISCARDED INCOMPLETE] {fname}")
+                        self._emit(LogMessageEvent(f"[DISCARDED INCOMPLETE] {fname}", level="warning"))
                 else:
                     fpath.unlink(missing_ok=True)
-                    print(f"[CLEANED UNWANTED] {fname}")
+                    self._emit(LogMessageEvent(f"[CLEANED UNWANTED] {fname}"))
 
             if rip_error is not None:
+                if isinstance(rip_error, DiscReadError):
+                    failed_ids = tuple(
+                        t.track_id for t in remaining_tracks if t.track_id not in yielded_ids
+                    )
+                    for tid in failed_ids:
+                        self._emit(TrackStatusEvent(tid, "failed", str(rip_error)))
+                    raise DiscReadError(
+                        f"{rip_error} ({len(yielded_ids)} track(s) salvaged, "
+                        f"{len(failed_ids)} failed).",
+                        failed_track_ids=failed_ids,
+                        failing_streams=rip_error.failing_streams,
+                        error_count=rip_error.error_count,
+                        completed_count=len(yielded_ids),
+                    ) from rip_error
                 raise rip_error
 
         with contextlib.suppress(OSError):

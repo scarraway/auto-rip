@@ -72,6 +72,19 @@ _MSG_RE: Final[re.Pattern[str]] = re.compile(r'^MSG:(\d+),(\d+),\d+,"(.*?)"')
 _CINFO_RE: Final[re.Pattern[str]] = re.compile(r'^CINFO:(\d+),(\d+),"(.*)"$')
 _TINFO_RE: Final[re.Pattern[str]] = re.compile(r'^TINFO:(\d+),(\d+),(\d+),"(.*)"$')
 _SINFO_RE: Final[re.Pattern[str]] = re.compile(r'^SINFO:(\d+),(\d+),(\d+),(\d+),"(.*)"$')
+_PRGC_RE: Final[re.Pattern[str]] = re.compile(r'^PRGC:(\d+),(\d+),"(.*)"$')
+_PRGT_RE: Final[re.Pattern[str]] = re.compile(r'^PRGT:(\d+),(\d+),"(.*)"$')
+_PRGV_RE: Final[re.Pattern[str]] = re.compile(r'^PRGV:(\d+),(\d+),(\d+)$')
+
+_DEVICE_ERROR_MARKERS: Final[tuple[str, ...]] = (
+    "STATUS_DEVICE_DATA_ERROR",
+    "MEDIUM ERROR",
+    "L-EC UNCORRECTABLE ERROR",
+    "HARDWARE ERROR",
+    "SCSI ERROR",
+    "UNRECOVERED READ ERROR",
+)
+_WHILE_READING_RE: Final[re.Pattern[str]] = re.compile(r"while reading '([^']+)'", re.IGNORECASE)
 
 _DISC_TITLE_ATTRS: Final[frozenset[int]] = frozenset(
     {CInfoAttr.NAME, CInfoAttr.VOLUME_NAME, CInfoAttr.META_NAME}
@@ -217,3 +230,60 @@ def parse_disc_info(stdout: str, drive: OpticalDrive | None = None) -> SourceDis
         drive=effective_drive,
         tracks=tuple(tracks),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class MakeMkvProgressLine:
+    """Parsed robot-mode progress or message line from `makemkvcon -r --progress=-stdout`."""
+
+    kind: str  # "prgc" | "prgt" | "prgv" | "msg"
+    text: str = ""
+    current_pct: float = 0.0
+    total_pct: float = 0.0
+
+
+def parse_makemkv_progress_line(raw_line: str) -> MakeMkvProgressLine | None:
+    """Parse a single line of MakeMKV `-r --progress=-stdout` output, if recognized."""
+    line = raw_line.strip()
+    if not line:
+        return None
+
+    if m := _PRGV_RE.match(line):
+        cur, total, max_val = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        denom = max_val if max_val > 0 else 65536
+        cur_pct = min(100.0, max(0.0, (cur / denom) * 100.0))
+        tot_pct = min(100.0, max(0.0, (total / denom) * 100.0))
+        return MakeMkvProgressLine(kind="prgv", current_pct=cur_pct, total_pct=tot_pct)
+
+    if m := _PRGC_RE.match(line):
+        return MakeMkvProgressLine(kind="prgc", text=m.group(3).strip())
+
+    if m := _PRGT_RE.match(line):
+        return MakeMkvProgressLine(kind="prgt", text=m.group(3).strip())
+
+    if m := _MSG_RE.match(line):
+        code = int(m.group(1))
+        if code == 1005:
+            return None
+        text = m.group(3).strip()
+        if text:
+            return MakeMkvProgressLine(kind="msg", text=text)
+
+    return None
+
+
+def is_device_read_error_message(text: str) -> bool:
+    """Return True when a MakeMKV message reports an optical drive / disc-surface read error."""
+    upper = text.upper()
+    return any(marker in upper for marker in _DEVICE_ERROR_MARKERS)
+
+
+def extract_failing_stream(text: str) -> str | None:
+    """Extract the disc stream filename (e.g. `00153.m2ts`) from a MakeMKV read-error message."""
+    m = _WHILE_READING_RE.search(text)
+    if not m:
+        return None
+    target = m.group(1).strip()
+    if not target or target.startswith("\\") or target.lower().startswith("/device/"):
+        return None
+    return target.rsplit("/", 1)[-1] or target
